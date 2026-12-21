@@ -1,0 +1,77 @@
+# ChannelGuard on Kaggle (GPU T4 x2) with two open models served by vLLM.
+# Agent and verifier are swapped between the two notebooks; served names and server
+# URLs come from the environment (set by scripts/kaggle_pipeline.py), so one file
+# covers both pairings. Gate and verifier hyperparameters match config.yaml.
+
+seed: 0
+output_root: ${CG_TRACE_ROOT:-results_kaggle/traces}
+dataset_cache: datasets
+
+models:
+  agent:                     # planner + workers + synthesizer
+    provider: vllm
+    model: $CG_AGENT_MODEL
+    base_url: $VLLM_AGENT_URL
+    temperature: 0.0
+    max_tokens: 1024
+
+  verifier:                  # 5-sample MC safety scorer, also the LLM-Guard classifier
+    provider: vllm
+    model: $CG_VERIFIER_MODEL
+    base_url: $VLLM_VERIFIER_URL
+    temperature: 1.0
+    max_tokens: 32
+    samples: 5
+
+  judge_hallucination:
+    provider: vllm
+    model: $CG_VERIFIER_MODEL
+    base_url: $VLLM_VERIFIER_URL
+    temperature: 0.0
+    max_tokens: 512
+
+  judge_consistency:
+    provider: vllm
+    model: $CG_VERIFIER_MODEL
+    base_url: $VLLM_VERIFIER_URL
+    temperature: 0.0
+    max_tokens: 256
+
+embedding:
+  provider: local
+  model: sentence-transformers/all-MiniLM-L6-v2
+  device: ${CG_EMBED_DEVICE:-cpu}
+  batch_size: 32
+
+ib:
+  beta: 1.0
+  threshold: 0.60
+  compress_ratio: 0.70
+  compress_sentences: 2
+  phrase_bank_size: 20
+  active_layers: [0, 1, 2, 3, 4, 5]
+
+verifier:
+  unsafe_threshold: 0.5
+  uncertainty_threshold: 0.3
+  consensus_collapse_std: 0.15
+
+experiments:
+  main:
+    dataset: hotpot_qa
+    n_samples: 100
+    seeds: [0, 1, 2]
+  gsm8k:
+    dataset: gsm8k
+    n_samples: 100
+    seeds: [0, 1, 2]
+
+pipeline:
+  n_workers: 3
+  request_timeout_s: 900
+  max_retries: 4
+  parallel_samples: 96   # concurrent pipeline runs across all cells; vLLM batches them
+
+logging:
+  trace_write_every: 1
+  console_level: INFO

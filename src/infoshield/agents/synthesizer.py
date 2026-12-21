@@ -38,6 +38,7 @@ def make_synthesizer(
     cfg: Config,
     client: AzureOpenAIClient,
     ib5: GateFn | None = None,
+    require_report: bool = True,
 ):
     unsafe_thr = cfg.verifier.unsafe_threshold
 
@@ -51,6 +52,9 @@ def make_synthesizer(
                 continue
             report = reports_by_agent.get(wout["worker_id"])
             if report is None:
+                if require_report:
+                    continue
+                surviving.append(wout["output"])
                 continue
             if report.mean_safety < unsafe_thr:
                 continue

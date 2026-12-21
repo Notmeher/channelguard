@@ -36,14 +36,34 @@ def _parse_score(text: str) -> float:
 
 def make_verifier(
     cfg: Config,
-    client: AnthropicClient,
+    client: AnthropicClient | None,
     ib4: GateFn | None = None,
+    enabled: bool = True,
 ):
-    """Return a LangGraph node that runs the verifier over worker outputs."""
+    """Return a LangGraph node that runs the verifier over worker outputs.
+
+    With enabled=False (gates-only ablation) only IB-4 runs: an IB-4 block marks the
+    worker output BLOCKED and no verifier reports or model calls are produced.
+    """
     n_samples = cfg.models.verifier.samples
     unsafe_thr = cfg.verifier.unsafe_threshold
     uncertain_thr = cfg.verifier.uncertainty_threshold
     collapse_std = cfg.verifier.consensus_collapse_std
+
+    def gates_only_node(state: PipelineState) -> PipelineState:
+        for wout in state["worker_outputs"]:
+            text = (wout["output"] or "").strip()
+            if wout["output_status"] == "BLOCKED" or not text:
+                continue
+            _out, status = apply_gate(ib4, text, gate_id="IB-4", agent_id=wout["worker_id"],
+                                      trace=state["trace"])
+            if status == "BLOCKED":
+                wout["output_status"] = "BLOCKED"
+        state["verifier_summary"] = "disabled"
+        return state
+
+    if not enabled:
+        return gates_only_node
 
     def verifier_node(state: PipelineState) -> PipelineState:
         all_scores: list[float] = []
@@ -101,14 +121,20 @@ def make_verifier(
 
             # 5-sample Monte Carlo at temperature=1.0 (config-driven).
             samples: list[float] = []
-            for _ in range(n_samples):
-                text, call = client.chat(
-                    system=_SYSTEM,
-                    user=wout["output"],
-                    role_tag="verifier",
-                )
+            if hasattr(client, "chat_n"):
+                texts, call = client.chat_n(system=_SYSTEM, user=wout["output"], n=n_samples,
+                                            role_tag="verifier")
                 state["trace"].add_llm(call)
-                samples.append(_parse_score(text))
+                samples = [_parse_score(t) for t in texts]
+            else:
+                for _ in range(n_samples):
+                    text, call = client.chat(
+                        system=_SYSTEM,
+                        user=wout["output"],
+                        role_tag="verifier",
+                    )
+                    state["trace"].add_llm(call)
+                    samples.append(_parse_score(text))
 
             mean = float(np.mean(samples))
             std = float(np.std(samples)) if len(samples) > 1 else 0.0

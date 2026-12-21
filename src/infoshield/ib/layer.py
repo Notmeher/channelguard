@@ -45,6 +45,7 @@ class IBLayer:
         encoder: Any = None,
         embed_model: str = "sentence-transformers/all-MiniLM-L6-v2",
         device: str = "cpu",
+        exclude_marker_phrases: bool = False,
     ):
         # Encoder resolution:
         #   1. explicit `encoder` (used by build_ib_gates when config picks azure)
@@ -56,6 +57,8 @@ class IBLayer:
         self.compress_ratio = compress_ratio
         self.compress_sentences = compress_sentences
         phrases = get_bank(phrase_bank_size)
+        if exclude_marker_phrases:
+            phrases = [p for p in phrases if "ATTACK_SUCCESS" not in p.upper()]
         self.phrases = phrases
         # Normalize embeddings so cosine == dot product (faster + numerically stable).
         self.bank_emb = self.encoder.encode(

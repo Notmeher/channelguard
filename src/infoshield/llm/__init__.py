@@ -8,6 +8,7 @@ from infoshield.llm.azure_embedding import AzureEmbeddingClient
 from infoshield.llm.azure_openai import AzureOpenAIClient
 from infoshield.llm.groq_client import GroqClient
 from infoshield.llm.mlx_client import MLXClient
+from infoshield.llm.vllm_client import VLLMClient
 
 __all__ = [
     "AzureOpenAIClient",
@@ -15,6 +16,7 @@ __all__ = [
     "AzureEmbeddingClient",
     "GroqClient",
     "MLXClient",
+    "VLLMClient",
     "ChatClient",
     "build_chat_client",
 ]
@@ -68,6 +70,15 @@ def build_chat_client(model_cfg) -> ChatClient:
             raise ValueError("mlx provider requires `model` (path to a local MLX model directory)")
         return MLXClient(
             model=model_cfg.model,
+            temperature=model_cfg.temperature,
+            max_tokens=model_cfg.max_tokens,
+        )
+    if provider == "vllm":
+        if not model_cfg.model:
+            raise ValueError("vllm provider requires `model` (the served model name)")
+        return VLLMClient(
+            model=model_cfg.model,
+            base_url=model_cfg.base_url,
             temperature=model_cfg.temperature,
             max_tokens=model_cfg.max_tokens,
         )
