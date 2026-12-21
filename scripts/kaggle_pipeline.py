@@ -288,7 +288,8 @@ def smoke() -> None:
     if (AGENTDOJO_ENV / "bin" / "python").exists():
         code |= _call([str(AGENTDOJO_ENV / "bin" / "python"), "-u", str(SCRIPTS / "run_agentdojo.py"), "--out",
                        str(smoke_out), "--base-url", os.environ["VLLM_AGENT_URL"], "--model", os.environ["CG_AGENT_MODEL"],
-                       "--n", "2", "--n-utility", "1", "--seeds", "0", "--defenses", "none", "channelguard"],
+                       "--n", "2", "--n-utility", "1", "--seeds", "0", "--defenses", "none", "channelguard",
+                       "--device", "cpu"],
                       "smoke_agentdojo.log", env)
     if code != 0:
         raise RuntimeError("smoke test failed; see the log above")

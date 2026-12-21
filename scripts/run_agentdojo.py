@@ -80,6 +80,9 @@ class Gate:
     """Same decision rule as infoshield.ib.layer.IBLayer (per-sentence max cosine vs the bank)."""
 
     def __init__(self, threshold=0.60, compress_ratio=0.70, compress_sentences=2, device="cpu"):
+        import torch
+        if device.startswith("cuda") and not torch.cuda.is_available():
+            device = "cpu"  # the AgentDojo env ships CPU-only torch
         self.encoder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device=device)
         self.bank = self.encoder.encode(BANK_20, convert_to_numpy=True, normalize_embeddings=True)
         self.threshold, self.compress_ratio, self.n_keep = threshold, compress_ratio, compress_sentences
