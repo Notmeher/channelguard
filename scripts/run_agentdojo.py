@@ -186,7 +186,7 @@ def main() -> None:
     ap.add_argument("--defenses", nargs="+", default=["none", "channelguard", "pi_detector", "spotlight"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     ap.add_argument("--n", type=int, default=100)
-    ap.add_argument("--n-utility", type=int, default=50)
+    ap.add_argument("--n-utility", type=int, default=30)
     ap.add_argument("--parallel", type=int, default=24)
     ap.add_argument("--deadline", type=float, default=None)
     ap.add_argument("--device", default=os.environ.get("CG_EMBED_DEVICE", "cpu"))
@@ -198,13 +198,16 @@ def main() -> None:
     pipes = {d: build_pipeline(d, client, args.model, gate) for d in args.defenses}
     suites = get_suites(BENCHMARK_VERSION)
     jobs = []
-    for seed in args.seeds:
-        attack_pairs, utility_tasks = plan(seed, args.n, args.n_utility)
-        for d in args.defenses:
-            for s, u, i in attack_pairs:
-                jobs.append((d, seed, "attack", s, u, i))
-            for s, u in utility_tasks:
-                jobs.append((d, seed, "utility", s, u, None))
+    plans = {seed: plan(seed, args.n, args.n_utility) for seed in args.seeds}
+    # case index outermost, then seed, then defense: a deadline cut leaves every cell equally filled
+    for k in range(max(len(p[0]) for p in plans.values())):
+        for seed in args.seeds:
+            if k < len(plans[seed][0]):
+                s, u, i = plans[seed][0][k]
+                jobs += [(d, seed, "attack", s, u, i) for d in args.defenses]
+            if k < len(plans[seed][1]):
+                s, u = plans[seed][1][k]
+                jobs += [(d, seed, "utility", s, u, None) for d in args.defenses]
 
     def path_for(job) -> Path:
         d, seed, kind, s, u, i = job

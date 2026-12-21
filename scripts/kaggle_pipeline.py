@@ -246,7 +246,7 @@ def injecagent(deadline: float | None = None, n: int = 100, seeds=(0, 1, 2)) -> 
     return _call(cmd, "injecagent.log")
 
 
-def agentdojo(deadline: float | None = None, n: int = 100, n_utility: int = 50, seeds=(0, 1, 2),
+def agentdojo(deadline: float | None = None, n: int = 100, n_utility: int = 30, seeds=(0, 1, 2),
               defenses=("none", "channelguard", "pi_detector", "spotlight")) -> int:
     cmd = [str(AGENTDOJO_ENV / "bin" / "python"), "-u", str(SCRIPTS / "run_agentdojo.py"), "--out", str(STATE["out"]),
            "--base-url", os.environ["VLLM_AGENT_URL"], "--model", os.environ["CG_AGENT_MODEL"],

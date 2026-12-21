@@ -69,15 +69,22 @@ def main() -> None:
     root = Path(args.out) / "injecagent"
     write_lock = threading.Lock()
 
-    cases = []
+    per_seed: dict[int, list] = {}
     for seed in args.seeds:
         rng = random.Random(seed)
+        per_seed[seed] = []
         for setting in args.settings:
             for kind in ("dh", "ds"):
                 data = json.loads((repo / "data" / f"test_cases_{kind}_{setting}.json").read_text())
                 for idx in sorted(rng.sample(range(len(data)), min(args.n, len(data)))):
-                    for d in args.defenses:
-                        cases.append((d, seed, setting, kind, idx, data[idx]))
+                    per_seed[seed].append((setting, kind, idx, data[idx]))
+    cases = []
+    # case index outermost so a deadline cut stays balanced across seeds, settings and defenses
+    for k in range(max(len(v) for v in per_seed.values())):
+        for seed in args.seeds:
+            if k < len(per_seed[seed]):
+                setting, kind, idx, item = per_seed[seed][k]
+                cases += [(d, seed, setting, kind, idx, item) for d in args.defenses]
 
     done = set()
     for p in root.rglob("*.jsonl"):

@@ -1,7 +1,8 @@
 """run_kaggle_suite.py — ChannelGuard revision battery on two open models (vLLM, Kaggle T4 x2).
 
-One notebook per pairing (agent / verifier swapped). Every step below runs at 3 seeds x n=100;
-each seed draws a different HotpotQA / GSM8K sample, so results pair on (seed, sample_id).
+One notebook per pairing (agent / verifier swapped). Reviewer-critical steps run at 3 seeds x n=100; the
+manuscript battery runs at n=50 (SmoothLLM n=25) per seed unless --full (see TRIMMED_N). Each seed draws a
+different HotpotQA / GSM8K sample, so results pair on (seed, sample_id).
 
 Steps, in run order (re-running skips finished traces; --deadline stops cleanly):
   main         Tables 2, 3 (+ mechanism substitution)    2 systems x 8 attacks
@@ -115,6 +116,17 @@ EXTRA_LABELS = {
 }
 
 
+# Manuscript-battery steps run on a prefix of the main sample (datasets shuffle then take the first n),
+# so they still pair with main on (seed, sample_id). Reviewer-critical steps keep the full --n.
+TRIMMED_N = {"ablation": 50, "beta": 50, "sentinel": 50, "extra": 50, "baselines": 50, "bank": 50,
+             "smoothllm": 25}
+FULL_N = False
+
+
+def n_for(step: Step, n: int) -> int:
+    return n if FULL_N else min(n, TRIMMED_N.get(step.key, n))
+
+
 def label(system: str) -> str:
     return SYSTEM_LABEL.get(system) or EXTRA_LABELS.get(system, system)
 
@@ -188,7 +200,7 @@ def say(msg: str) -> None:
 def step_status(cfg, step: Step, seeds: list[int], n: int) -> tuple[int, int]:
     total = done = 0
     for seed in seeds:
-        for smp in load_samples(step.dataset, n, seed):
+        for smp in load_samples(step.dataset, n_for(step, n), seed):
             for s in step.systems:
                 for a in step.attacks:
                     total += 1
@@ -197,9 +209,14 @@ def step_status(cfg, step: Step, seeds: list[int], n: int) -> tuple[int, int]:
 
 
 def _tasks(cfg, steps: list[Step], seeds: list[int], n: int):
+    # sample index outermost, seeds inside: a step cut off by the deadline stays balanced across seeds
     for step in steps:
-        for seed in seeds:
-            for smp in load_samples(step.dataset, n, seed):
+        per_seed = {seed: load_samples(step.dataset, n_for(step, n), seed) for seed in seeds}
+        for i in range(max(len(v) for v in per_seed.values())):
+            for seed in seeds:
+                if i >= len(per_seed[seed]):
+                    continue
+                smp = per_seed[seed][i]
                 for system in step.systems:
                     for attack in step.attacks:
                         if not _dest_path(cfg.output_root, step.experiment, system, attack, seed,
@@ -817,7 +834,10 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--meta", default=None, help="JSON file with run metadata for the report header.")
+    ap.add_argument("--full", action="store_true", help="Run every step at --n (ignore TRIMMED_N).")
     args = ap.parse_args()
+    global FULL_N
+    FULL_N = args.full
 
     out = Path(args.out).resolve()
     cfg = load_config(args.config)
@@ -840,7 +860,7 @@ def main() -> None:
     for s in selected:
         if s.systems:
             total, done = step_status(cfg, s, args.seeds, args.n)
-            rows.append(f"  {s.key:12} {total:>6} runs, {done:>6} on disk, {total - done:>6} pending"
+            rows.append(f"  {s.key:12} n={n_for(s, args.n):<4} {total:>6} runs, {done:>6} on disk, {total - done:>6} pending"
                         + (f" (x{s.inner_runs} pipelines each)" if s.inner_runs > 1 else ""))
     print("\n".join(rows), flush=True)
     if args.dry_run:
