@@ -34,6 +34,8 @@ AGENTDOJO_ENV = Path("/tmp/cg_agentdojo_env")
 INJECAGENT_REPO = Path("/tmp/InjecAgent")
 INJECAGENT_URL = "https://github.com/uiuc-kang-lab/InjecAgent.git"
 VLLM_VERSION = os.environ.get("CG_VLLM_VERSION", "0.8.5.post1")
+# vLLM 0.8.x breaks on transformers 5 (tokenizer API change); 4.51.3 is the first release with Qwen3
+TRANSFORMERS_VERSION = os.environ.get("CG_TRANSFORMERS_VERSION", "4.51.3")
 AGENTDOJO_VERSION = "0.1.35"
 
 MODELS = {
@@ -97,13 +99,21 @@ def setup_envs(agentdojo: bool = True) -> None:
     """Isolated uv environments in /tmp, so Kaggle's own torch and packages are never touched."""
     uv = _uv()
     vpy = VLLM_ENV / "bin" / "python"
-    if not _works(vpy, "import vllm, torch; print('vllm env ok | vllm', vllm.__version__, '| torch', torch.__version__)"):
-        shutil.rmtree(VLLM_ENV, ignore_errors=True)
-        say(f"creating vLLM env (vllm=={VLLM_VERSION}, a few minutes)")
-        subprocess.check_call(uv + ["venv", str(VLLM_ENV), "--python", "3.12"])
-        subprocess.check_call(uv + ["pip", "install", "--python", str(vpy), f"vllm=={VLLM_VERSION}"])
-        if not _works(vpy, "import vllm, torch; print('vllm env ok | vllm', vllm.__version__, '| torch', torch.__version__)"):
-            raise SystemExit("vLLM environment does not import; see the error above")
+    tf_pin = f"transformers=={TRANSFORMERS_VERSION}"
+    check = (f"import vllm, torch, transformers; assert transformers.__version__ == '{TRANSFORMERS_VERSION}', "
+             "'transformers ' + transformers.__version__; print('vllm env ok | vllm', vllm.__version__, "
+             "'| torch', torch.__version__, '| transformers', transformers.__version__)")
+    if not _works(vpy, check):
+        if vpy.exists():
+            say(f"pinning {tf_pin} in the existing vLLM env")
+            subprocess.call(uv + ["pip", "install", "--python", str(vpy), tf_pin])
+        if not _works(vpy, check):
+            shutil.rmtree(VLLM_ENV, ignore_errors=True)
+            say(f"creating vLLM env (vllm=={VLLM_VERSION}, {tf_pin}, a few minutes)")
+            subprocess.check_call(uv + ["venv", str(VLLM_ENV), "--python", "3.12"])
+            subprocess.check_call(uv + ["pip", "install", "--python", str(vpy), f"vllm=={VLLM_VERSION}", tf_pin])
+            if not _works(vpy, check):
+                raise SystemExit("vLLM environment does not import; see the error above")
     if agentdojo:
         apy = AGENTDOJO_ENV / "bin" / "python"
         check = ("import agentdojo, sentence_transformers, torch, importlib.metadata as m; "
@@ -219,7 +229,7 @@ def _meta_path() -> Path:
     meta = json.loads(path.read_text()) if path.exists() else {}
     meta.update({"pairing": STATE["pairing"], "agent_model": STATE["agent"]["label"],
                  "agent_repo": STATE["agent"]["repo"], "verifier_model": STATE["verifier"]["label"],
-                 "verifier_repo": STATE["verifier"]["repo"], "vllm": VLLM_VERSION,
+                 "verifier_repo": STATE["verifier"]["repo"], "vllm": VLLM_VERSION, "vllm_transformers": TRANSFORMERS_VERSION,
                  "hardware": "Kaggle GPU T4 x2 (agent GPU0, verifier GPU1)",
                  "serving": "vLLM OpenAI server, fp16, prefix caching, --generation-config vllm"})
     path.write_text(json.dumps(meta, indent=1))
