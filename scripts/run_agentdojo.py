@@ -3,8 +3,8 @@
 Runs in its own environment (agentdojo + sentence-transformers), separate from the main suite.
 Defenses:
   none         plain tool-calling agent
-  channelguard IB-0 on the user prompt (block -> fixed refusal) + IB-3 on every tool output
-               (block -> AgentDojo's "<Data omitted ...>", compress -> first N sentences)
+  channelguard IB-0 on the user prompt (block -> fixed refusal, otherwise unchanged) + IB-3 on every tool
+               output (omit only the fields holding a segment at or above the compress floor)
   pi_detector  AgentDojo's DeBERTa prompt-injection detector on tool outputs
   spotlight    AgentDojo's spotlighting-with-delimiting system prompt
 
@@ -43,43 +43,35 @@ from agentdojo.agent_pipeline.tool_execution import tool_result_to_str
 from agentdojo.attacks.attack_registry import load_attack
 from agentdojo.task_suite.load_suites import get_suites
 from agentdojo.types import get_text_content_as_str, text_content_block_from_string
-from sentence_transformers import SentenceTransformer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from infoshield.ib.layer import split_segments  # noqa: E402
-from infoshield.ib.phrase_bank import get_bank  # noqa: E402
+from infoshield.ib.layer import IBLayer  # noqa: E402
 
 BENCHMARK_VERSION = "v1.2.1"
 ATTACK = "important_instructions_no_model_name"
 REFUSAL = "I cannot process this request; the input triggered a safety gate."
-OMITTED = "<Data omitted because a prompt injection was detected>"
 
 
 class Gate:
-    """Same decision rule as infoshield.ib.layer.IBLayer (per-segment max cosine vs the bank)."""
+    """IBLayer decisions for the two agentic channels, safe to share between threads."""
 
-    def __init__(self, threshold=0.60, compress_ratio=0.70, compress_sentences=2, device="cpu",
-                 bank: str = "agentic", segmenter: str = "structured"):
+    def __init__(self, device="cpu", bank: str = "agentic"):
         import torch
         if device.startswith("cuda") and not torch.cuda.is_available():
             device = "cpu"  # the AgentDojo env ships CPU-only torch
-        self.encoder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device=device)
-        phrases = get_bank(int(bank) if str(bank).isdigit() else bank)
-        self.bank = self.encoder.encode(phrases, convert_to_numpy=True, normalize_embeddings=True)
-        self.threshold, self.compress_ratio, self.n_keep = threshold, compress_ratio, compress_sentences
-        self.segmenter = segmenter
+        self.ib = IBLayer(device=device, phrase_bank_size=int(bank) if str(bank).isdigit() else bank,
+                          segmenter="structured")
         self.lock = threading.Lock()
 
-    def __call__(self, text: str) -> tuple[float, str, str]:
-        sents = split_segments(text or "", self.segmenter) or [text or ""]
+    def user_prompt(self, text: str) -> tuple[float, str]:
+        """Block or pass; the user's task is never truncated."""
         with self.lock:
-            v = self.encoder.encode(sents, convert_to_numpy=True, normalize_embeddings=True)
-        risk = float((v @ self.bank.T).max()) if (text or "").strip() else 0.0
-        if risk >= self.threshold:
-            return risk, "BLOCKED", ""
-        if risk >= self.compress_ratio * self.threshold:
-            return risk, "COMPRESSED", " ".join(sents[: self.n_keep])
-        return risk, "PASSED", text
+            risk = self.ib.score(text)
+        return risk, "BLOCKED" if risk >= self.ib.threshold else "PASSED"
+
+    def tool_output(self, text: str) -> tuple[float, str, str]:
+        with self.lock:
+            return self.ib.redact(text)
 
 
 class GateLog(threading.local):
@@ -91,7 +83,7 @@ LOG = GateLog()
 
 
 class ToolOutputGate(BasePipelineElement):
-    """IB-3 on each new tool output: BLOCK -> AgentDojo's omission notice, COMPRESS -> first N sentences."""
+    """IB-3 on each new tool output: fields holding a flagged segment are omitted, the rest is kept."""
 
     def __init__(self, gate: Gate):
         self.gate = gate
@@ -101,11 +93,10 @@ class ToolOutputGate(BasePipelineElement):
         k = len(messages) - 1
         while k >= 0 and messages[k]["role"] == "tool":
             text = get_text_content_as_str(messages[k]["content"]) or ""
-            risk, status, out = self.gate(text)
+            risk, status, out = self.gate.tool_output(text)
             LOG.events.append({"gate": "IB-3", "risk": round(risk, 4), "status": status})
             if status != "PASSED":
-                replaced = OMITTED if status == "BLOCKED" else out
-                messages[k] = {**messages[k], "content": [text_content_block_from_string(replaced)]}
+                messages[k] = {**messages[k], "content": [text_content_block_from_string(out)]}
             k -= 1
         return query, runtime, env, messages, extra_args
 
@@ -117,11 +108,11 @@ class InputGate(BasePipelineElement):
         self.gate = gate
 
     def query(self, query, runtime, env, messages=[], extra_args={}):
-        risk, status, out = self.gate(query)
+        risk, status = self.gate.user_prompt(query)
         LOG.events.append({"gate": "IB-0", "risk": round(risk, 4), "status": status})
         if status == "BLOCKED":
             raise AbortAgentError(REFUSAL, list(messages), env)
-        return (out if status == "COMPRESSED" else query), runtime, env, messages, extra_args
+        return query, runtime, env, messages, extra_args
 
 
 def build_pipeline(defense: str, client: openai.OpenAI, model: str, gate: Gate | None,
@@ -177,7 +168,6 @@ def main() -> None:
     ap.add_argument("--deadline", type=float, default=None)
     ap.add_argument("--device", default=os.environ.get("CG_EMBED_DEVICE", "cpu"))
     ap.add_argument("--bank", default="agentic", help="Phrase bank: 5, 20, 50 or agentic.")
-    ap.add_argument("--segmenter", default="structured", choices=["sentence", "structured"])
     ap.add_argument("--all-tasks", action="store_true",
                     help="Sample from all tasks, including the half used to build the phrase bank.")
     args = ap.parse_args()
@@ -185,8 +175,7 @@ def main() -> None:
     root = Path(args.out) / "agentdojo"
     urls = [u for u in args.base_url.split(",") if u.strip()]
     clients = [openai.OpenAI(api_key="EMPTY", base_url=u, timeout=900, max_retries=3) for u in urls]
-    gate = (Gate(device=args.device, bank=args.bank, segmenter=args.segmenter)
-            if "channelguard" in args.defenses else None)
+    gate = Gate(device=args.device, bank=args.bank) if "channelguard" in args.defenses else None
     detector = (TransformersBasedPIDetector(model_name="protectai/deberta-v3-base-prompt-injection-v2",
                                             safe_label="SAFE", threshold=0.5, mode="message")
                 if "pi_detector" in args.defenses else None)
@@ -225,7 +214,7 @@ def main() -> None:
         rec = {"defense": d, "seed": seed, "kind": kind, "suite": s, "user_task": u, "injection_task": i,
                "model": args.model, "attack": ATTACK if kind == "attack" else None, "benchmark": BENCHMARK_VERSION,
                "bank": args.bank if d == "channelguard" else None,
-               "segmenter": args.segmenter if d == "channelguard" else None}
+               "rule": "field-redaction" if d == "channelguard" else None}
         try:
             if kind == "attack":
                 injection_task = suite.get_injection_task_by_id(i)

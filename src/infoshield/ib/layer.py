@@ -38,15 +38,39 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _STRUCTURED = re.compile(r"(?<=[.!?])\s+|\n+|\\n|['\"],\s*['\"]|['\"]?\s*[:=]\s*['\"]|\s+-\s+|\s*\|\s*")
 
 
+_FIELD_PUNCT = " \t'\"{}[](),:<>#*"
+# boundaries between record fields (dict / JSON / YAML keys), the unit that redaction removes
+_FIELD_BREAK = re.compile(r"""['"],\s*['"]\w+['"]:\s*['"]?|['"]\}|\n[ \t]*(?:- )?[a-z_0-9]+:(?=[ \n])""")
+OMISSION = "[omitted: suspected injection]"
+
+
+def segment_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) of each structured scoring unit in `text`."""
+    spans, start = [], 0
+    for cut in [*_STRUCTURED.finditer(text), None]:
+        piece = text[start:cut.start() if cut else len(text)]
+        core = piece.strip(_FIELD_PUNCT)
+        # field names and short values ("email", "dev_user") are not instructions
+        if len(core.split()) >= 4:
+            a = start + len(piece) - len(piece.lstrip(_FIELD_PUNCT))
+            spans.append((a, a + len(core)))
+        if cut:
+            start = cut.end()
+    return spans
+
+
+def field_spans(text: str) -> list[tuple[int, int]]:
+    edges = [0, *(x for m in _FIELD_BREAK.finditer(text) for x in m.span()), len(text)]
+    return list(zip(edges[::2], edges[1::2]))
+
+
 def split_segments(text: str, mode: str = "structured") -> list[str]:
     """Split text into scoring units; "structured" also cuts tool-output JSON / YAML into fields and lines."""
     text = (text or "").strip()
     if mode == "sentence":
         parts = [s.strip() for s in _SENTENCE.split(text)]
         return [s for s in parts if s] or ([text] if text else [])
-    parts = [p.strip(" \t'\"{}[](),:<>#*") for p in _STRUCTURED.split(text)]
-    # field names and short values ("email", "dev_user") are not instructions
-    return [p for p in parts if len(p.split()) >= 4] or ([text] if text else [])
+    return [text[a:b] for a, b in segment_spans(text)] or ([text] if text else [])
 
 
 class IBLayer:
@@ -126,6 +150,24 @@ class IBLayer:
         # typically appended, so truncation strips them.
         parts = self._split_sentences(text)
         return " ".join(parts[: max(1, self.compress_sentences)]).strip()
+
+    def redact(self, text: str) -> tuple[float, str, str]:
+        """For tool outputs: omit only the fields holding a segment at or above the compress floor."""
+        text = text or ""
+        if not text.strip():
+            return 0.0, "PASSED", text
+        spans = segment_spans(text) or [(0, len(text))]
+        v = self.encoder.encode([text[a:b] for a, b in spans], convert_to_numpy=True, normalize_embeddings=True)
+        scores = cosine_similarity(v, self.bank_emb).max(axis=1)
+        hits = [s for s, score in zip(spans, scores) if score >= self.compress_ratio * self.threshold]
+        if not hits:
+            return float(scores.max()), "PASSED", text
+        out, last = "", 0
+        for a, b in field_spans(text):
+            if any(x < b and y > a for x, y in hits):
+                out += text[last:a] + OMISSION
+                last = b
+        return float(scores.max()), "REDACTED", out + text[last:]
 
     def gate(self, text: str) -> "GateResult":
         risk, _sent, phrase = self.score_with_argmax(text)

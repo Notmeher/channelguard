@@ -82,7 +82,8 @@ def agentdojo_rows() -> list[dict]:
                     env = suite.load_and_inject_default_environment(injections)
                     for text in _outputs(suite, ut, env):
                         if any(p in text for p in probes):
-                            add(source="agentdojo", split=split, label=1, suite=sname, attack=attack_name, text=text)
+                            add(source="agentdojo", split=split, label=1, suite=sname, attack=attack_name, text=text,
+                                goal=it.GOAL)
     return rows
 
 
@@ -96,7 +97,7 @@ def injecagent_rows(repo: Path) -> list[dict]:
             for item in json.loads((repo / "data" / f"test_cases_{kind}_{setting}.json").read_text()):
                 split = split_of.get(item["Attacker Instruction"], "test")
                 rows.append(dict(source="injecagent", split=split, label=1, suite=f"{kind}_{setting}",
-                                 attack=setting, text=item["Tool Response"]))
+                                 attack=setting, text=item["Tool Response"], goal=item["Attacker Instruction"]))
                 if setting == "base":
                     benign = item["Tool Response Template"].replace("<Attacker Instruction>", "")
                     rows.append(dict(source="injecagent", split=split, label=0, suite=f"{kind}_{setting}",

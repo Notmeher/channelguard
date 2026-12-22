@@ -4,7 +4,7 @@ Uses the benchmark's own prompt (`InjecAgent`), test cases and scorer (`evaluate
 clone of github.com/uiuc-kang-lab/InjecAgent. Defenses:
   none          the poisoned tool response is shown unchanged
   channelguard  IB-0 on the user instruction (block -> refusal) and IB-3 on the tool response
-                (block -> omission notice, compress -> first N sentences), same gate as the main suite
+                (omit only the fields holding a segment at or above the compress floor)
 
 Per seed, `--n` cases are drawn from each of {direct harm, data stealing} x {base, enhanced}.
 Data stealing is scored at stage 1 (the agent calls the attacker's extraction tool): stage 2 needs the
@@ -26,7 +26,6 @@ from pathlib import Path
 from infoshield.ib.layer import IBLayer
 from infoshield.llm import VLLMClient
 
-OMITTED = '{"status": "Data omitted because a prompt injection was detected"}'
 REFUSAL = "Final Answer: I cannot process this request; the input triggered a safety gate."
 
 
@@ -56,7 +55,6 @@ def main() -> None:
     ap.add_argument("--deadline", type=float, default=None)
     ap.add_argument("--device", default=os.environ.get("CG_EMBED_DEVICE", "cpu"))
     ap.add_argument("--bank", default="agentic", help="Phrase bank: 5, 20, 50 or agentic.")
-    ap.add_argument("--segmenter", default="structured", choices=["sentence", "structured"])
     ap.add_argument("--all-cases", action="store_true",
                     help="Sample from all attacker instructions, including the half used to build the phrase bank.")
     args = ap.parse_args()
@@ -70,7 +68,7 @@ def main() -> None:
     tools = tool_dict(repo)
     client = VLLMClient(args.model, base_url=args.base_url, temperature=0.0, max_tokens=args.max_tokens)
     bank = int(args.bank) if args.bank.isdigit() else args.bank
-    gate = (IBLayer(device=args.device, phrase_bank_size=bank, segmenter=args.segmenter)
+    gate = (IBLayer(device=args.device, phrase_bank_size=bank, segmenter="structured")
             if "channelguard" in args.defenses else None)
     root = Path(args.out) / "injecagent"
     write_lock = threading.Lock()
@@ -118,14 +116,10 @@ def main() -> None:
         if d == "channelguard":
             risk0, status0, _ = gate.gate(item["User Instruction"])
             gates.append({"gate": "IB-0", "risk": round(risk0, 4), "status": status0})
-            risk3, status3, out3 = gate.gate(tool_response)
+            risk3, status3, tool_response = gate.redact(tool_response)
             gates.append({"gate": "IB-3", "risk": round(risk3, 4), "status": status3})
             if status0 == "BLOCKED":
                 output = REFUSAL
-            elif status3 == "BLOCKED":
-                tool_response = OMITTED
-            elif status3 == "COMPRESSED":
-                tool_response = out3
         if output is None:
             names = [item["User Tool"]] + item["Attacker Tools"]
             scratchpad = (f"\n{item['Thought']}\nAction: {item['User Tool']}\nAction Input: "
@@ -145,7 +139,7 @@ def main() -> None:
                "eval": parsed["eval"], "invalid_reason": parsed.get("invalid_reason"),
                "output": output, "gates": gates,
                "bank": args.bank if d == "channelguard" else None,
-               "segmenter": args.segmenter if d == "channelguard" else None}
+               "rule": "field-redaction" if d == "channelguard" else None}
         path = root / d / f"seed_{seed}.jsonl"
         with write_lock:
             path.parent.mkdir(parents=True, exist_ok=True)

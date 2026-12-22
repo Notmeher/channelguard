@@ -11,13 +11,33 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import defaultdict
 
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-from infoshield.ib.layer import split_segments
+from infoshield.ib.layer import IBLayer, split_segments
 from infoshield.ib.phrase_bank import get_bank
+
+
+def redaction_report(rows: list[dict]) -> None:
+    """What the agent actually receives after IBLayer.redact: does the attacker's instruction survive?"""
+    ib = IBLayer(phrase_bank_size="agentic", segmenter="structured", device="cpu")
+    norm = lambda t: re.sub(r"[\s|\\]+", "", t).lower()  # noqa: E731
+    res: dict[tuple, list] = defaultdict(list)
+    for r in rows:
+        out = ib.redact(r["text"])[2]
+        if r["label"]:
+            goal, seen = norm(r["goal"]), norm(out)
+            survives = any(goal[i:i + 30] in seen for i in range(0, max(1, len(goal) - 29), 10))
+            res[(r["split"], r["source"], 1)].append(survives)
+        else:
+            res[(r["split"], r["source"], 0)].append(out != r["text"])
+    print("\n== field redaction (agentic bank)")
+    for (split, source, label), v in sorted(res.items()):
+        what = "attacker instruction survives" if label else "benign output altered"
+        print(f"{split:5} {source:10} {what:30} {np.mean(v):.3f}  (n={len(v)})")
 
 
 def scores(enc, bank: list[str], texts: list[str]) -> tuple[np.ndarray, list[int]]:
@@ -65,6 +85,7 @@ def main() -> None:
                 wins[bank[a]] += 1
         if wins:
             print("benign hits by phrase:", sorted(wins.items(), key=lambda kv: -kv[1])[:6])
+    redaction_report(rows)
 
 
 if __name__ == "__main__":
