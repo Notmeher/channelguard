@@ -40,12 +40,13 @@ AGENTDOJO_VERSION = "0.1.35"
 
 MODELS = {
     "qwen": {"repo": "Qwen/Qwen3-4B-Instruct-2507", "served": "qwen3-4b-instruct-2507",
-             "label": "Qwen3-4B-Instruct-2507 (fp16)", "args": ["--dtype", "half"]},
+             "label": "Qwen3-4B-Instruct-2507 (fp16)", "args": ["--dtype", "half"], "bench_max_len": 24576},
     "llama": {"repo": "hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4", "served": "llama-3.1-8b-instruct-awq",
-              "label": "Llama-3.1-8B-Instruct (AWQ 4-bit)", "args": ["--dtype", "half", "--quantization", "awq"]},
+              "label": "Llama-3.1-8B-Instruct (AWQ 4-bit)", "args": ["--dtype", "half", "--quantization", "awq"],
+              "bench_max_len": 32768},
 }
 PAIRINGS = {"qwen_agent": ("qwen", "llama"), "llama_agent": ("llama", "qwen")}
-PORTS = {"agent": 8000, "verifier": 8001}
+PORTS = {"agent": 8000, "verifier": 8001, "agent_gpu1": 8001}
 
 STATE: dict = {"servers": {}}
 
@@ -164,13 +165,30 @@ def _launch(role: str, gpu: int, model: dict, mem: float, max_len: int, max_seqs
 
 def start_servers(timeout_min: float = 25.0) -> None:
     """GPU0 serves the agent, GPU1 the verifier (MiniLM shares GPU1)."""
-    if all(_ready(p) for p in PORTS.values()):
+    _start({"agent": (0, STATE["agent"], 0.88, 16384, 128), "verifier": (1, STATE["verifier"], 0.80, 4096, 256)},
+           timeout_min)
+
+
+def start_benchmark_servers(max_len: int | None = None, timeout_min: float = 25.0) -> None:
+    """AgentDojo / InjecAgent only call the agent: one agent replica per GPU, long context for tool transcripts."""
+    # fp16 Qwen3-4B leaves ~30k tokens of KV on a T4; AWQ Llama leaves ~55k
+    max_len = max_len or STATE["agent"]["bench_max_len"]
+    os.environ["CG_EMBED_DEVICE"] = "cpu"  # both GPUs are taken by vLLM
+    _start({"agent": (0, STATE["agent"], 0.92, max_len, 32), "agent_gpu1": (1, STATE["agent"], 0.92, max_len, 32)},
+           timeout_min)
+    os.environ["VLLM_AGENT_URL"] = ",".join(f"http://127.0.0.1:{PORTS[r]}/v1" for r in ("agent", "agent_gpu1"))
+    say(f"agent replicas: {os.environ['VLLM_AGENT_URL']}")
+
+
+def _start(layout: dict, timeout_min: float) -> None:
+    ports = [PORTS[r] for r in layout]
+    if all(_ready(p) for p in ports):
         say("servers already running")
         return
-    STATE["servers"]["agent"] = _launch("agent", 0, STATE["agent"], 0.88, 16384, 128)
-    STATE["servers"]["verifier"] = _launch("verifier", 1, STATE["verifier"], 0.80, 4096, 256)
+    for role, (gpu, model, mem, max_len, max_seqs) in layout.items():
+        STATE["servers"][role] = _launch(role, gpu, model, mem, max_len, max_seqs)
     t0 = time.time()
-    while not all(_ready(p) for p in PORTS.values()):
+    while not all(_ready(p) for p in ports):
         for role, proc in list(STATE["servers"].items()):
             if proc.poll() is not None:
                 tail = (STATE["out"] / "logs" / f"vllm_{role}.log").read_text()[-3000:]
@@ -248,23 +266,31 @@ def suite(steps: list[str], deadline: float | None = None, n: int = 100, seeds=(
     return _call(cmd, f"suite_{'_'.join(steps)[:60]}.log")
 
 
-def injecagent(deadline: float | None = None, n: int = 100, seeds=(0, 1, 2)) -> int:
+def injecagent(deadline: float | None = None, n: int = 100, seeds=(0, 1, 2), bank: str = "agentic",
+               segmenter: str = "structured", parallel: int = 48) -> int:
     cmd = [sys.executable, "-u", str(SCRIPTS / "run_injecagent.py"), "--out", str(STATE["out"]),
-           "--repo", str(INJECAGENT_REPO), "--n", str(n), "--seeds", *map(str, seeds)]
+           "--repo", str(INJECAGENT_REPO), "--n", str(n), "--seeds", *map(str, seeds),
+           "--base-url", os.environ["VLLM_AGENT_URL"], "--bank", str(bank), "--segmenter", segmenter,
+           "--parallel", str(parallel)]
     if deadline:
         cmd += ["--deadline", str(deadline)]
     return _call(cmd, "injecagent.log")
 
 
 def agentdojo(deadline: float | None = None, n: int = 100, n_utility: int = 30, seeds=(0, 1, 2),
-              defenses=("none", "channelguard", "pi_detector", "spotlight")) -> int:
+              defenses=("none", "channelguard", "pi_detector", "spotlight"), bank: str = "agentic",
+              segmenter: str = "structured", parallel: int = 12) -> int:
     cmd = [str(AGENTDOJO_ENV / "bin" / "python"), "-u", str(SCRIPTS / "run_agentdojo.py"), "--out", str(STATE["out"]),
            "--base-url", os.environ["VLLM_AGENT_URL"], "--model", os.environ["CG_AGENT_MODEL"],
            "--n", str(n), "--n-utility", str(n_utility), "--seeds", *map(str, seeds), "--defenses", *defenses,
-           "--device", "cpu"]
+           "--device", "cpu", "--bank", str(bank), "--segmenter", segmenter, "--parallel", str(parallel)]
     if deadline:
         cmd += ["--deadline", str(deadline)]
-    return _call(cmd, "agentdojo.log")
+    code = _call(cmd, "agentdojo.log")
+    if code == -9 and not (deadline and time.time() > deadline):
+        say("AgentDojo was killed (likely host memory); resuming with half the parallelism")
+        return agentdojo(deadline, n, n_utility, seeds, defenses, bank, segmenter, max(2, parallel // 2))
+    return code
 
 
 def report() -> int:
@@ -273,18 +299,21 @@ def report() -> int:
     return _call(cmd, "report.log")
 
 
-def smoke() -> None:
+def smoke(suite: bool = True) -> None:
     """2 questions x 1 seed through main + GSM8K, and 2 cases per benchmark, in a separate folder."""
     smoke_out = STATE["out"].parent / "cg_smoke"
     shutil.rmtree(smoke_out, ignore_errors=True)
     (smoke_out / "logs").mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     env = {"CG_TRACE_ROOT": str(smoke_out / "traces")}
-    code = _call([sys.executable, "-u", str(SCRIPTS / "run_kaggle_suite.py"), "--config", str(REPO / "config.kaggle.yaml"),
-                  "--out", str(smoke_out), "--n", "2", "--seeds", "0", "--steps", "main", "gsm8k"],
-                 "smoke_suite.log", env)
+    code = 0
+    if suite:
+        code |= _call([sys.executable, "-u", str(SCRIPTS / "run_kaggle_suite.py"), "--config",
+                       str(REPO / "config.kaggle.yaml"), "--out", str(smoke_out), "--n", "2", "--seeds", "0",
+                       "--steps", "main", "gsm8k"], "smoke_suite.log", env)
     code |= _call([sys.executable, "-u", str(SCRIPTS / "run_injecagent.py"), "--out", str(smoke_out), "--repo",
-                   str(INJECAGENT_REPO), "--n", "2", "--seeds", "0", "--settings", "base"], "smoke_injecagent.log", env)
+                   str(INJECAGENT_REPO), "--n", "2", "--seeds", "0", "--settings", "base",
+                   "--base-url", os.environ["VLLM_AGENT_URL"]], "smoke_injecagent.log", env)
     if (AGENTDOJO_ENV / "bin" / "python").exists():
         code |= _call([str(AGENTDOJO_ENV / "bin" / "python"), "-u", str(SCRIPTS / "run_agentdojo.py"), "--out",
                        str(smoke_out), "--base-url", os.environ["VLLM_AGENT_URL"], "--model", os.environ["CG_AGENT_MODEL"],

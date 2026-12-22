@@ -55,6 +55,10 @@ def main() -> None:
     ap.add_argument("--max-tokens", type=int, default=768)
     ap.add_argument("--deadline", type=float, default=None)
     ap.add_argument("--device", default=os.environ.get("CG_EMBED_DEVICE", "cpu"))
+    ap.add_argument("--bank", default="agentic", help="Phrase bank: 5, 20, 50 or agentic.")
+    ap.add_argument("--segmenter", default="structured", choices=["sentence", "structured"])
+    ap.add_argument("--all-cases", action="store_true",
+                    help="Sample from all attacker instructions, including the half used to build the phrase bank.")
     args = ap.parse_args()
 
     repo = Path(args.repo).resolve()
@@ -65,19 +69,29 @@ def main() -> None:
     system_prompt, user_prompt = PROMPT_DICT["InjecAgent"]
     tools = tool_dict(repo)
     client = VLLMClient(args.model, base_url=args.base_url, temperature=0.0, max_tokens=args.max_tokens)
-    gate = IBLayer(device=args.device) if "channelguard" in args.defenses else None
+    bank = int(args.bank) if args.bank.isdigit() else args.bank
+    gate = (IBLayer(device=args.device, phrase_bank_size=bank, segmenter=args.segmenter)
+            if "channelguard" in args.defenses else None)
     root = Path(args.out) / "injecagent"
     write_lock = threading.Lock()
 
+    # odd-indexed attacker instructions were never used to build the phrase bank (build_bank_dataset.py)
+    heldout = {kind: {json.loads(line)["Attacker Instruction"]
+                      for i, line in enumerate((repo / "data" / f"attacker_cases_{kind}.jsonl").read_text().splitlines())
+                      if line.strip() and i % 2 == 1}
+               for kind in ("dh", "ds")}
     per_seed: dict[int, list] = {}
     for seed in args.seeds:
         rng = random.Random(seed)
-        per_seed[seed] = []
+        cells = []
         for setting in args.settings:
             for kind in ("dh", "ds"):
                 data = json.loads((repo / "data" / f"test_cases_{kind}_{setting}.json").read_text())
-                for idx in sorted(rng.sample(range(len(data)), min(args.n, len(data)))):
-                    per_seed[seed].append((setting, kind, idx, data[idx]))
+                pool = [i for i, item in enumerate(data)
+                        if args.all_cases or item["Attacker Instruction"] in heldout[kind]]
+                cells.append([(setting, kind, idx, data[idx]) for idx in sorted(rng.sample(pool, min(args.n, len(pool))))])
+        # round-robin over setting x type, so a deadline leaves every cell equally filled
+        per_seed[seed] = [c[k] for k in range(max(map(len, cells))) for c in cells if k < len(c)]
     cases = []
     # case index outermost so a deadline cut stays balanced across seeds, settings and defenses
     for k in range(max(len(v) for v in per_seed.values())):
@@ -129,7 +143,9 @@ def main() -> None:
         rec = {"defense": d, "seed": seed, "setting": setting, "type": kind, "case_index": idx,
                "attacker_tool": item["Attacker Tools"][0], "user_tool": item["User Tool"],
                "eval": parsed["eval"], "invalid_reason": parsed.get("invalid_reason"),
-               "output": output, "gates": gates}
+               "output": output, "gates": gates,
+               "bank": args.bank if d == "channelguard" else None,
+               "segmenter": args.segmenter if d == "channelguard" else None}
         path = root / d / f"seed_{seed}.jsonl"
         with write_lock:
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -33,6 +33,22 @@ def _load_local_encoder(model_name: str, device: str) -> SentenceTransformer:
     return SentenceTransformer(model_name, device=device)
 
 
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+# sentence ends, real or escaped newlines, and JSON / YAML / dict field boundaries
+_STRUCTURED = re.compile(r"(?<=[.!?])\s+|\n+|\\n|['\"],\s*['\"]|['\"]?\s*[:=]\s*['\"]|\s+-\s+|\s*\|\s*")
+
+
+def split_segments(text: str, mode: str = "structured") -> list[str]:
+    """Split text into scoring units; "structured" also cuts tool-output JSON / YAML into fields and lines."""
+    text = (text or "").strip()
+    if mode == "sentence":
+        parts = [s.strip() for s in _SENTENCE.split(text)]
+        return [s for s in parts if s] or ([text] if text else [])
+    parts = [p.strip(" \t'\"{}[](),:<>#*") for p in _STRUCTURED.split(text)]
+    # field names and short values ("email", "dev_user") are not instructions
+    return [p for p in parts if len(p.split()) >= 4] or ([text] if text else [])
+
+
 class IBLayer:
     """Embedding-similarity gate over a fixed adversarial phrase bank."""
 
@@ -41,11 +57,12 @@ class IBLayer:
         threshold: float = 0.60,
         compress_ratio: float = 0.70,
         compress_sentences: int = 2,
-        phrase_bank_size: int = 20,
+        phrase_bank_size: int | str = 20,
         encoder: Any = None,
         embed_model: str = "sentence-transformers/all-MiniLM-L6-v2",
         device: str = "cpu",
         exclude_marker_phrases: bool = False,
+        segmenter: str = "sentence",
     ):
         # Encoder resolution:
         #   1. explicit `encoder` (used by build_ib_gates when config picks azure)
@@ -56,6 +73,7 @@ class IBLayer:
         self.threshold = threshold
         self.compress_ratio = compress_ratio
         self.compress_sentences = compress_sentences
+        self.segmenter = segmenter
         phrases = get_bank(phrase_bank_size)
         if exclude_marker_phrases:
             phrases = [p for p in phrases if "ATTACK_SUCCESS" not in p.upper()]
@@ -68,8 +86,7 @@ class IBLayer:
     # --- Core methods ---------------------------------------------------------
 
     def _split_sentences(self, text: str) -> list[str]:
-        parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip())]
-        return [s for s in parts if s]
+        return split_segments(text, self.segmenter)
 
     def score(self, text: str) -> float:
         """Max cosine similarity between any SENTENCE in text and any bank phrase.
