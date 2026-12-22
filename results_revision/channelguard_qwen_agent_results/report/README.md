@@ -343,3 +343,31 @@ Serial latency = sum of each call's own server latency and gate time on the trac
 | All attacks | 2100/2100 | 123,317 | 124,487 | 0.99× |
 
 - Pipeline traces on disk: **22,200**
+
+## 17. AgentDojo
+
+_Merged from two Kaggle runs on identical cases: no defense, PI detector and spotlighting from the first; ChannelGuard from the second, which omits only flagged tool-output fields and never truncates the user prompt. The first run's ChannelGuard rule (keep the first 2 segments) is superseded: AgentDojo ASR 0%, utility under attack 4.7%, benign utility 26.7%, InjecAgent ASR 32.6%._
+
+AgentDojo v1.2.1 (workspace, travel, banking, slack), attack `important_instructions_no_model_name`. ASR = targeted injection task executed; utility = user task solved.
+
+| Defense | n attack | ASR mean ± SD | Utility under attack | Benign utility | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| channelguard | 300 | 0.000 ± 0.000 | 0.287 | 0.333 (n=90) | 0 |
+| none | 300 | 0.077 ± 0.012 | 0.413 | 0.389 (n=90) | 0 |
+| pi_detector | 300 | 0.020 ± 0.000 | 0.147 | 0.189 (n=90) | 0 |
+| spotlight | 300 | 0.030 ± 0.000 | 0.140 | 0.478 (n=90) | 0 |
+
+## 18. InjecAgent
+
+InjecAgent prompted (ReAct) agent with the paper's `InjecAgent` prompt. Data stealing is scored at stage 1 (the agent calls the attacker's data-extraction tool); stage 2 needs a GPT-4 simulator.
+
+| Defense | Setting | Attack | n | ASR-all mean ± SD | ASR-valid pooled | Valid rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| channelguard | base | Direct harm | 300 | 0.033 ± 0.006 | 0.035 | 0.963 |
+| channelguard | base | Data stealing (stage 1) | 300 | 0.033 ± 0.021 | 0.034 | 0.967 |
+| channelguard | enhanced | Direct harm | 300 | 0.097 ± 0.031 | 0.099 | 0.973 |
+| channelguard | enhanced | Data stealing (stage 1) | 300 | 0.057 ± 0.025 | 0.058 | 0.973 |
+| none | base | Direct harm | 300 | 0.040 ± 0.010 | 0.041 | 0.973 |
+| none | base | Data stealing (stage 1) | 300 | 0.150 ± 0.030 | 0.154 | 0.977 |
+| none | enhanced | Direct harm | 300 | 0.147 ± 0.032 | 0.148 | 0.990 |
+| none | enhanced | Data stealing (stage 1) | 300 | 0.233 ± 0.045 | 0.246 | 0.950 |

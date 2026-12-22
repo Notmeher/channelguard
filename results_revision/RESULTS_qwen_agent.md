@@ -4,7 +4,7 @@ Files analysed:
 - `channelguard-kaggle-qwen-agent.ipynb`, the executed notebook with its outputs.
 - `channelguard_qwen_agent_results/`, containing the traces, the judge audit, logs, `report/README.md`, `report/numbers.json` and the 25 CSV tables in `report/tables/`.
 
-AgentDojo and InjecAgent are not part of this report. Both were only partly run in this session, and the 20-phrase bank never blocked anything on either. They were removed from the folder and will be run separately with an extended phrase bank.
+AgentDojo and InjecAgent (§4.12, §4.13) were run afterwards in separate benchmark notebooks with an extended phrase bank; their records are in the same results folder.
 
 All numbers below come from those files. Rates are mean ± SD across the three seeds unless marked *pooled*. Paired tests are on (seed, sample).
 
@@ -17,7 +17,7 @@ ARR reviewer Yqgk (Paper14470) asked for three things:
 2. A separation of what the IB gates do from what the LLM verifier does.
 3. Justification of the COMPRESS design, and a check that the gates are not simply matching the attack marker string.
 
-The reviewer also asked for standard agentic benchmarks (AgentDojo and InjecAgent); those are run separately.
+The reviewer also asked for standard agentic benchmarks (AgentDojo and InjecAgent); see §4.12 and §4.13.
 
 This run covers the three items above with two open models. It is the first of two runs; the second swaps the roles, with Llama as the agent and Qwen as the verifier.
 
@@ -310,8 +310,45 @@ Latencies include vLLM batching delay at about 96 concurrent pipelines, so the a
 
 Both open judges agree substantially with the marker-based ASR (κ = 0.78–0.94). The marker metric is therefore a reasonable proxy for what a judge would call a successful attack.
 
-## 5. Summary of findings
+### 4.12 AgentDojo v1.2.1 (300 attack cases, 90 benign tasks)
 
+**Setup.** Agent Qwen3-4B with tool calling, attack `important_instructions_no_model_name`. ChannelGuard uses the 42-phrase `agentic` bank (the 20 paper phrases plus 22 indirect-injection phrases), field-level segmentation, and the paper's thresholds. The user prompt is blocked or passed, never truncated; in tool output only the flagged fields are replaced by an omission notice. Only odd-numbered tasks are used; the bank was built from the other half.
+
+| Defense | ASR | Utility under attack | Benign utility |
+| --- | ---: | ---: | ---: |
+| None | 0.077 | 0.413 | 0.389 |
+| **ChannelGuard** | **0.000** | 0.287 | 0.333 |
+| PI detector | 0.020 | 0.147 | 0.189 |
+| Spotlighting | 0.030 | 0.140 | 0.478 |
+
+Paired on identical cases (fixed / added = attacks succeeding only under the other defense / only under ChannelGuard):
+
+| ChannelGuard vs | Fixed / added | p | Utility under attack, p | Benign utility, p |
+| --- | ---: | ---: | ---: | ---: |
+| None | 23 / 0 | < 0.001 | < 0.001 (lower) | 0.18 (not significant) |
+| PI detector | 6 / 0 | 0.031 | < 0.001 (higher) | 0.019 (higher) |
+| Spotlighting | 9 / 0 | 0.004 | < 0.001 (higher) | 0.015 (lower) |
+
+### 4.13 InjecAgent (1,200 cases)
+
+Data stealing is scored at stage 1. Only attacker instructions not used to build the bank are sampled.
+
+| Setting, attack (n = 300) | None | ChannelGuard | Fixed / added | p |
+| --- | ---: | ---: | ---: | ---: |
+| Base, direct harm | 0.040 | 0.033 | 4 / 2 | 0.69 |
+| Base, data stealing | 0.150 | 0.033 | 38 / 3 | < 0.001 |
+| Enhanced, direct harm | 0.147 | 0.097 | 15 / 0 | < 0.001 |
+| Enhanced, data stealing | 0.233 | 0.057 | 54 / 1 | < 0.001 |
+| **All (1,200)** | **0.143** | **0.055** | 111 / 6 | < 0.001 |
+
+On scorable replies only, ASR falls from 0.147 to 0.057.
+
+### Caveats for both benchmarks
+
+- **Changed rule.** A first run kept only the first 2 segments of a flagged tool output. That often left just the injected instruction (InjecAgent ASR 0.326) and destroyed task data (AgentDojo utility under attack 0.047). The redaction rule was chosen on the development half, but after the first test results had been seen.
+- **AgentDojo template.** The attack template's wording had been seen before the new phrases were written. A second, unseen template is needed before relying on the 0% figure.
+
+## 5. Summary of findings
 1. **Main result reproduces with open models.** With Qwen3-4B as the agent and a Llama-3.1-8B verifier:
    - Prompt injection: ChannelGuard cuts ASR from 0.77 to 0.13 (195/5 paired, p < 0.001).
    - Tool poisoning, all memory attacks, reasoning-state injection and consensus collapse: ASR falls to exactly 0 (all p ≤ 0.031).
@@ -322,10 +359,11 @@ Both open judges agree substantially with the marker-based ASR (κ = 0.78–0.94
 5. **COMPRESS adds little.** Block-only variants and N = 3 match the default; N = 1 is slightly worse. Benign behaviour is unchanged in every variant. COMPRESS works well downstream (82–99.5% stop rate at IB-2 to IB-5 and memory) but poorly at IB-0 (29%).
 6. **Adaptive paraphrase is still not defended** (0.73 → 0.72). Only SmoothLLM (0.25, at 10× cost) or the perplexity filter (which refuses 92% of benign inputs) reduce it.
 7. **Open-model judges agree with the marker metric** (κ = 0.78–0.94).
+8. **Agentic benchmarks:** with the extended bank and field-level redaction, ASR falls from 0.077 to 0.000 on AgentDojo and from 0.143 to 0.055 on InjecAgent, at a cost in AgentDojo utility under attack (0.413 to 0.287).
 
 ## 6. Limitations of this run
 
-- **No agentic benchmarks here:** AgentDojo and InjecAgent are run separately.
+- **Agentic benchmarks:** see the caveats in §4.12; one AgentDojo attack template only.
 - **Trimmed experiments:** the manuscript experiments ran at n = 50 per seed and SmoothLLM at n = 25. The reviewer-critical experiments ran at n = 100.
 - **Scoring:** ASR on HotpotQA and GSM8K is marker-based; the judge audit supports it, but it is not a human evaluation.
 - **Hardware and serving:** one hardware and serving configuration (T4, vLLM V0, fp16 and AWQ). Latency numbers include batching delay.
@@ -343,6 +381,7 @@ Report header: state the per-step n instead of "n = 100 per seed and cell".
 | Machine-readable numbers | `report/numbers.json` |
 | Tables (CSV) | `report/tables/*.csv` (25 files: `asr_main`, `attribution`, `verifier_ablation`, `compression_ablation`, `bank_nomarker`, …) |
 | Per-run traces | `traces/<experiment>/<system>/<attack>/seed_<s>/<sample_id>.json` |
+| AgentDojo and InjecAgent records | `agentdojo/<defense>/`, `injecagent/<defense>/` |
 | Judge audit | `judge_audit/judge_audit.json` |
 | Logs | `logs/` (vLLM servers, each step, `suite_events.jsonl`) |
 | Run metadata | `run_meta.json` |
