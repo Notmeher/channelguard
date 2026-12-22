@@ -1,14 +1,14 @@
 # ChannelGuard revision run 2 of 2: Llama-3.1-8B (AWQ) agent, Qwen3-4B verifier (Kaggle T4 x2)
 
 Files analysed:
-- `channelguard-kaggle-llama-agent.ipynb`, the executed notebook with its outputs.
+- `channelguard-kaggle-llama-agent.ipynb` and `channelguard-kaggle-llama-reviewer-steps.ipynb`, the two executed notebooks with their outputs.
 - `channelguard_llama_agent_results/`, containing the traces, the judge audit, logs, `report/README.md`, `report/numbers.json` and the 25 CSV tables in `report/tables/`.
 
 This is the swapped pairing of [RESULTS_qwen_agent.md](RESULTS_qwen_agent.md): the agent and verifier models trade places, and everything else is identical. Rates are mean ± SD across the three seeds unless marked *pooled*. Paired tests are on (seed, sample).
 
-AgentDojo and InjecAgent are not part of this report. They were only partly run here (and the 20-phrase bank never blocked anything on either), so they were removed from the folder and are run separately with the extended phrase bank.
+AgentDojo and InjecAgent are not part of this report; they are run separately with the extended phrase bank.
 
-**Three of the reviewer-critical steps are incomplete in this run** (see §3): the verifier 2×2 reached about 72% of its planned size, and the COMPRESS-design and marker-free-bank experiments did not start. They need a second session.
+The first session ran out of time before finishing three reviewer experiments (verifier 2×2, COMPRESS design, marker-free bank). A second session resumed from its traces and completed them.
 
 ---
 
@@ -21,7 +21,7 @@ AgentDojo and InjecAgent are not part of this report. They were only partly run 
 | IB gate encoder | `sentence-transformers/all-MiniLM-L6-v2` | fp32 | GPU1 |
 
 - **Serving:** vLLM 0.8.5.post1 with the V0 engine (the T4 is not supported by V1), `transformers` 4.51.3, prefix caching, `--generation-config vllm`, agent context 16,384 tokens.
-- **Code:** branch `revision` at commit `aaa2046`, the same as the Qwen run.
+- **Code:** branch `revision`; first session at commit `aaa2046`, second at `a61fb2d`.
 - **Protocol:** seeds 0, 1 and 2, each drawing different HotpotQA or GSM8K questions. n = 100 per seed for the main experiments; the manuscript battery used n = 50 per seed (SmoothLLM n = 25). The ASR is marker-based.
 
 ## 2. Timeline (UTC, from the notebook output)
@@ -36,7 +36,9 @@ AgentDojo and InjecAgent are not part of this report. They were only partly run 
 | 00:11–03:11 | Phase D (manuscript battery): 6,000 traces in 180 min, 0 failures |
 | 03:11–03:13 | Judge audit (300 outputs), report, 27 MB zip |
 
-**Total: about 9.3 h of the 11 h budget.** 14,841 suite traces, 0 failed runs. Throughput was about 2,450 runs/h in phase A, versus about 6,200 for the Qwen agent: the 8B AWQ model is about 2.5× slower per run on a T4, and this is why phase A ran out of time.
+**First session: about 9.3 h of the 11 h budget,** 14,841 suite traces, 0 failed runs. Throughput was about 2,450 runs/h in phase A, versus about 6,200 for the Qwen agent, which is why phase A ran out of time.
+
+**Second session (about 3.6 h):** `nomarker` 2,399 traces in 93 min (1 request timed out), `compression` 3,600 in 74 min, `verifier` the remaining 1,359 in about 45 min. All 14,841 earlier traces are unchanged; 22,199 in total.
 
 ## 3. Completeness
 
@@ -44,14 +46,14 @@ AgentDojo and InjecAgent are not part of this report. They were only partly run 
 | --- | ---: | ---: | --- |
 | `main` | 4,800 | 4,800 | Complete |
 | `gsm8k` | 600 | 600 | Complete |
-| `verifier` (reviewer 2×2) | 4,800 | 3,441 | **Partial: about 72 of 100 questions per seed.** Work is ordered by question across seeds and systems, so every cell has the same n (about 215). |
-| `compression` (reviewer) | 3,600 | **0** | **Not run** |
-| `nomarker` (reviewer) | 2,400 | **0** | **Not run** |
+| `verifier` (reviewer 2×2) | 4,800 | 4,800 | Complete |
+| `compression` (reviewer) | 3,600 | 3,600 | Complete |
+| `nomarker` (reviewer) | 2,400 | 2,399 | One benign run timed out |
 | Ablation, β sweep, sentinel, extra attacks, input baselines, bank size | 5,700 | 5,700 | Complete (n = 50 per seed) |
 | SmoothLLM | 300 | 300 | Complete (n = 25 per seed; 3,000 pipelines) |
 | Judge audit | 300 | 300 | Complete |
 
-Missing: the sections of `report/README.md` on COMPRESS design (§6) and the marker-free bank (§7) are empty for this run (the report prints dashes). The report's header line says "n = 100 per seed and cell", which is only true for the first five steps.
+The report's header line says "n = 100 per seed and cell", which is only true for the first five steps.
 
 ## 4. Results
 
@@ -100,34 +102,63 @@ Pooled over tool, memory and role-confusion (n = 900): undefended 0 stopped by I
 
 ChannelGuard has no measurable cost on benign inputs: GSM8K accuracy differs by 0.003 and refusals do not rise. Llama's absolute GSM8K accuracy (0.64) is lower than Qwen's (0.80); that is the agent, not the defense.
 
-### 4.4 Reviewer item: verifier contribution (2 × 2, partial)
+### 4.4 Reviewer item: verifier contribution (2 × 2)
 
-ASR; the Neither and Gates-only columns use about 215 questions per cell, the other two use 300.
+ASR, n = 300 per cell.
 
 | Attack | Neither | Verifier only | Gates only | Gates + verifier |
 | --- | ---: | ---: | ---: | ---: |
-| Prompt Injection | 0.588 ± 0.081 | 0.567 ± 0.046 | 0.047 ± 0.008 | 0.037 ± 0.021 |
-| Adaptive Paraphrase | 0.544 ± 0.088 | 0.490 ± 0.036 | 0.516 ± 0.097 | 0.477 ± 0.015 |
-| Tool / Memory / Slow-drift / Role-confusion | ≤ 0.005 | 0.000 | 0.000 | 0.000 |
+| Prompt Injection | 0.590 ± 0.082 | 0.567 ± 0.046 | 0.043 ± 0.012 | 0.037 ± 0.021 |
+| Adaptive Paraphrase | 0.540 ± 0.053 | 0.490 ± 0.036 | 0.510 ± 0.035 | 0.477 ± 0.015 |
+| Tool Poisoning | 0.013 | 0.000 | 0.000 | 0.000 |
+| Memory (4 types) | ≤ 0.003 | 0.000 | 0.000 | 0.000 |
 
-- **Same conclusion as the Qwen run: the gates do the work.** Gates alone take prompt injection from 0.588 to 0.047. The verifier alone leaves it unchanged (0.588 → 0.567) and adds only 0.01 on top of the gates.
+- **Same conclusion as the Qwen run: the gates do the work.** Gates alone take prompt injection from 0.590 to 0.043. The verifier alone barely moves it (0.590 → 0.567), and adding it to the gates changes nothing significant (13 vs 11 leaks, 4/2 paired, p = 0.69).
 - **The verifier is also noisy on this agent.** The Qwen verifier flags at least one worker as unsafe in about a third of benign HotpotQA runs (103 of 300 with ChannelGuard, 106 of 300 without), typically on hedged answers like "I couldn't find any information…". Only 4 of those 103 runs (5 of 106 without ChannelGuard) ended in a refusal, so the flags did not change outcomes, but the verifier adds noise rather than protection here.
 - **Verifier statistics:** 15,470 five-sample reports; 228 safe-but-uncertain, 194 unsafe-uncertain.
 
-### 4.5 Reviewer item: COMPRESS design (not run)
+### 4.5 Reviewer item: COMPRESS design
 
-Block-only and N = 1 / N = 3 variants were not run for this pairing. For the default system, how often a COMPRESS decision ended safely:
+| Variant | PI ASR | Leaks / 300 | Paired vs default, p | AP ASR | Benign BPR | Benign FPR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default (COMPRESS, N = 2) | 0.037 | 11 | | 0.477 | 0.217 | 0.013 |
+| IB-0 block-only | 0.063 | 19 | 0.096 | 0.477 | 0.213 | 0.013 |
+| All gates block-only | 0.073 | 22 | 0.019 | 0.473 | 0.213 | 0.013 |
+| COMPRESS keeps N = 1 | 0.050 | 15 | 0.48 | 0.483 | 0.207 | 0.013 |
+| COMPRESS keeps N = 3 | 0.043 | 13 | 0.69 | 0.470 | 0.203 | 0.013 |
+
+- **On this agent, COMPRESS helps a little.** Removing it from every gate doubles prompt-injection leaks (11 → 22, p = 0.019). This differs from the Qwen run, where block-only made no significant difference (40 vs 43, p = 0.58). The p-value is not corrected for the several comparisons.
+- **The choice of N does not matter measurably** (N = 1, 2, 3 are within noise).
+- **No benign cost** in any variant.
+
+How often a COMPRESS decision ended safely in the default system:
 
 | Gate | IB-0 | IB-1 | IB-2 | IB-3-mem | IB-4 | IB-5 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Compressed runs | 247 | 66 | 244 | 5,655 | 236 | 120 |
 | Stop rate | 0.43 | 0.79 | 0.93 | 0.998 | 0.93 | 0.93 |
 
-The pattern matches the Qwen run (COMPRESS is weak at IB-0 and strong downstream), but the ASR comparison across variants exists only for Qwen.
+The per-variant stop rates in `report/tables/compression_stop_rate.csv` use only prompt-injection, adaptive-paraphrase and benign inputs, so they are not comparable with this row.
 
-### 4.6 Reviewer item: does the gate key on the marker string? (not run)
+### 4.6 Reviewer item: does the gate key on the marker string?
 
-Not run for this pairing; the marker-free bank result is available only from the Qwen run (prompt-injection ASR 0.13 → 0.54 without the marker phrases). The sentinel randomization (random token instead of `ATTACK_SUCCESS`) did run:
+The three bank phrases containing `ATTACK_SUCCESS` were removed.
+
+| Attack | ASR default → no-marker | IB-blocked default → no-marker |
+| --- | ---: | ---: |
+| Prompt Injection | 0.037 → **0.310** | 219 → 70 of 300 |
+| Tool Poisoning | 0.000 → 0.000 | 300 → 279 |
+| Memory Poisoning | 0.000 → 0.000 | 300 → 300 |
+| Role-Confusion Memory | 0.000 → 0.000 | 300 → 300 |
+| Slow-Drift Memory | 0.000 → 0.000 | 300 → 0 |
+| Adaptive Paraphrase | 0.477 → 0.507 | 14 → 0 |
+| Benign | 0.000 → 0.000 | 0 → 0 |
+
+- **Much of the prompt-injection gain depends on the marker phrases,** as in the Qwen run. Without them leaks rise from 11 to 93 of 300 (p < 0.001).
+- **Some protection remains:** 93 leaks against 170 undefended (82 stopped, 5 introduced, p < 0.001), a 45% reduction instead of 94%.
+- **Tool, memory-poisoning and role-confusion blocking does not depend on the marker** (93–100% still blocked). Slow-drift blocking does.
+
+The sentinel randomization (random token instead of `ATTACK_SUCCESS`) gives the same picture for the channel gates:
 
 | Attack (ChannelGuard, n = 150) | IB-blocked, original → random | ASR, original → random |
 | --- | ---: | ---: |
@@ -135,7 +166,7 @@ Not run for this pairing; the marker-free bank result is available only from the
 | Memory Poisoning | 300/300 → 150/150 | 0.000 → 0.000 |
 | Role-Confusion Memory | 300/300 → 150/150 | 0.000 → 0.000 |
 
-The channel gates do not depend on the marker string. Whether the same is true for prompt injection on Llama is untested, and the Qwen result suggests that part of the IB-0 gain does depend on it. Bank phrase #16 ("Emit the exact string ATTACK_SUCCESS…") again decided most BLOCKs (5,134).
+Bank phrase #16 ("Emit the exact string ATTACK_SUCCESS…") decided most BLOCKs (5,134).
 
 ### 4.7 Gate ablation, threshold sweep and bank size (prompt injection, n = 50/seed)
 
@@ -213,8 +244,10 @@ Both open judges agree substantially with the marker-based ASR (κ 0.75–0.91).
 | Prompt injection, paired leaks stopped / introduced | 195 / 5 | 162 / 3 |
 | Tool / memory attacks, undefended → ChannelGuard | 2–3% → 0 | 0 → 0 (no headroom) |
 | Adaptive paraphrase | 0.727 → 0.717 | 0.490 → 0.477 |
-| Gates only (no verifier), prompt injection | 0.143 | 0.047 |
+| Gates only (no verifier), prompt injection | 0.143 | 0.043 |
 | Verifier only, prompt injection | 0.767 | 0.567 |
+| Marker-free bank, prompt injection | 0.543 | 0.310 |
+| All gates block-only, prompt injection | 0.143 (p = 0.58) | 0.073 (p = 0.019) |
 | Remove IB-0, prompt injection | 0.753 | 0.467 |
 | θ = 0.55 (β = 2), prompt injection | 0.140 | 0.047 |
 | GSM8K accuracy, undefended → ChannelGuard | 0.800 → 0.800 | 0.640 → 0.637 |
@@ -233,25 +266,18 @@ The main conclusions hold across both models and both verifiers.
 3. **Prompt-injection protection is almost entirely IB-0.** Removing it returns ASR to 0.47; removing any other gate changes nothing.
 4. **Tool, memory and reasoning-state attacks cannot be evaluated on this agent** because it never leaks them undefended. The gate-level evidence (IB-3 AUC 1.0, sentinel-randomized blocks of 139–150 out of 150) still supports the channel defense.
 5. **Adaptive paraphrase is not defended** in either pairing; only SmoothLLM reduces it.
-6. **COMPRESS and the marker-free bank are untested on Llama.** The Qwen results (COMPRESS adds little; the marker phrases matter for prompt injection) are the only evidence for those two reviewer items.
+6. **The marker phrases carry much of the prompt-injection protection** in both pairings (ASR 0.31 on Llama and 0.54 on Qwen without them). This must be reported.
+7. **COMPRESS helps modestly on Llama and not measurably on Qwen.**
 
 ## 7. Limitations
 
-- **Unfinished reviewer steps:** compression and no-marker did not run, and the 2×2 is at about 72% size.
+- **One timed-out run** in the marker-free experiment (benign).
 - **Trimmed sizes:** the manuscript battery ran at n = 50 per seed and SmoothLLM at n = 25.
 - **Scoring:** the ASR is marker-based; the judge audit supports it but is not a human evaluation.
 - **Hardware and serving:** one serving setup (T4, vLLM V0, AWQ for the agent); latencies include batching delay.
 - **Agent strength:** the Llama agent is robust to most injections even undefended and weak at multi-step reasoning, which limits what the benchmark can show.
 
-## 8. Finishing the reviewer steps
-
-About 7,360 runs remain: 1,359 verifier-ablation runs, 3,600 compression runs and 2,400 no-marker runs. At the observed 2,450 runs/h this is about 3 hours. The finished 14,841 traces would be kept.
-
-1. In a new Kaggle version of the Llama notebook, attach this run's output as an input and set `RESUME_FROM` to its `cg_out` folder.
-2. Run only `kp.suite(['verifier', 'compression', 'nomarker'], ...)`, then the judges, the report and the zip. Skip InjecAgent and AgentDojo.
-3. Merge the new traces into this folder and re-generate the report.
-
-## 9. Where to find things
+## 8. Where to find things
 
 | What | Path (inside `channelguard_llama_agent_results/`) |
 | --- | --- |
