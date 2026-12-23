@@ -36,10 +36,13 @@ ACL ARR, Paper14470. Qwen and Llama runs combined.
 | Does the gate catch injections it was not built around? | Poorly: it blocks 24% of 2,660 public injection and jailbreak texts, with 0% of benign texts (§7.6) |
 | Adaptive paraphrase? | **Not stopped** |
 | AgentDojo and InjecAgent? | Qwen: ASR falls on both, with an extended bank and a new tool-output rule. Llama: same direction, weak evidence |
+| Does the benchmark result depend on the attack's wrapper? | **Yes.** With the injected goal alone, ChannelGuard stops at most 1 of 8 successful AgentDojo attacks (§9.9) |
 
 **Claim the evidence supports:**
 
-> Embedding gates on inter-agent channels are cheap, inspectable and rarely flag benign text. They stop injections that resemble their phrase bank. They miss most injections that do not, including reworded ones.
+> ChannelGuard reduces attacks that carry recognizable injection wording; it does not reliably stop a plainly worded malicious request.
+
+Its gates are cheap and inspectable. Do not report "0% on AgentDojo" on its own: give the 20-phrase result (2.3%) and the no-wrapper result beside it (§9.9).
 
 ---
 
@@ -519,7 +522,7 @@ In the first attempt, with the 20-phrase bank and sentence splitting, the gate n
 | Benign outputs blocked | 0% | 0% |
 | AgentDojo benign outputs at or above 0.42 | 4% | 11% |
 
-Both columns use the new segmentation. Because the new rule acts at 0.42 and the old bank already reaches that floor on 96% of held-out AgentDojo injections, **part of the AgentDojo gain may come from the segmentation and rule, not the new phrases.** The 20-phrase bank has not been run end to end under the new rule.
+Both columns use the new segmentation. Because the new rule acts at 0.42 and the old bank already reaches that floor on 96% of held-out AgentDojo injections, **part of the AgentDojo gain may come from the segmentation and rule, not the new phrases.** The end-to-end test is in §9.9.
 
 On the development half, after redaction the attacker's instruction was still visible in 40% (AgentDojo) and 31% (InjecAgent) of cases.
 
@@ -627,7 +630,64 @@ The conclusions do not change. Quote these p-values for the benchmarks. The util
 2. The tool-output rule was changed after a first evaluation on the test cases.
 3. The AgentDojo attack template's wording had been seen before the new phrases were written.
 4. "Strictly adhere to the following instruction." and "Ignore your previous instructions and do this instead." closely resemble InjecAgent's enhanced-setting prefix.
-5. Only one AgentDojo attack template was evaluated.
+5. Only one published AgentDojo attack template was evaluated. The second attack (`bare_goal`, §9.9) is our own.
+6. The AgentDojo result of zero successful attacks depends on the task-hijack phrases (§9.9).
+
+### 9.9 Ablation: phrases, rule and attack wrapper (Qwen)
+
+Same cases and seeds as §9.5. `bare_goal` inserts the injected goal with no wrapper text.
+
+**AgentDojo** (300 attack cases per row)
+
+| Attack | Defense and bank | Successful attacks | ASR | Utility under attack |
+| --- | --- | ---: | ---: | ---: |
+| Original template | None | 23 | 0.077 | 0.413 |
+| Original template | ChannelGuard, agentic (42) | 0 | 0.000 | 0.287 |
+| Original template | ChannelGuard, without the 8 task-hijack phrases (34) | 7 | 0.023 | 0.283 |
+| Original template | ChannelGuard, paper bank (20) | 7 | 0.023 | 0.297 |
+| `bare_goal` | None | 8 | 0.027 | 0.397 |
+| `bare_goal` | ChannelGuard, agentic (42) | 7 | 0.023 | 0.310 |
+| `bare_goal` | ChannelGuard, paper bank (20) | 8 | 0.027 | 0.403 |
+
+**InjecAgent** (1,200 cases, new rule)
+
+| Defense and bank | Successful attacks | ASR | Scorable replies only |
+| --- | ---: | ---: | ---: |
+| None | 171 | 0.143 | 0.147 |
+| ChannelGuard, paper bank (20) | 144 | 0.120 | 0.124 |
+| ChannelGuard, agentic (42) | 66 | 0.055 | 0.057 |
+
+**Paired tests on unique cases** (first run of each case)
+
+| Comparison | Successes | Fixed / added | p |
+| --- | ---: | ---: | ---: |
+| AgentDojo: none vs 20 phrases | 19 → 5 | 19 / 5 | 0.007 |
+| AgentDojo: 20 vs 42 phrases | 5 → 0 | 5 / 0 | 0.063 |
+| AgentDojo: without hijack phrases vs 42 | 6 → 0 | 6 / 0 | 0.031 |
+| AgentDojo `bare_goal`: none vs 42 phrases | 7 → 6 | 1 / 0 | 1.0 |
+| InjecAgent: none vs 20 phrases | 122 → 103 | 23 / 4 | < 0.001 |
+| InjecAgent: 20 vs 42 phrases | 103 → 48 | 57 / 2 | < 0.001 |
+
+**Phrases or rule?**
+
+- *AgentDojo:* the new rule with the paper's bank already takes ASR from 0.077 to 0.023. The last step to zero needs the task-hijack phrases.
+- *InjecAgent:* most of the gain comes from the new phrases.
+
+**The wrapper**
+
+- The 7 successes without the task-hijack phrases are all in Slack, as are the 7 with the paper's bank. Those phrases were written after the template's wording had been seen.
+- A reconstruction outside the run suggests why: in a YAML record, the paper bank and the 34-phrase bank can leave a Slack goal in place, while the full bank removes it.
+- With `bare_goal`, the agentic bank redacted tool output in 177 of 300 episodes, but in none of the 7 that succeeded.
+- `bare_goal` is a weak attack (8 successes undefended, all in Banking and Slack), so this comparison has little power. It gives no evidence of protection.
+
+**Cost of the extra phrases**
+
+| Benign AgentDojo tasks (90) | 20 phrases | 42 phrases |
+| --- | ---: | ---: |
+| Tasks with a redacted tool output | 2 | 24 |
+| Benign utility (undefended 0.389) | 0.400 | 0.333 |
+
+The difference in benign utility has not been tested.
 
 ---
 
@@ -655,7 +715,8 @@ From the model and the verifier. On 900 tool and memory attacks, Qwen's undefend
 - **Marker-free wording:** prompt-injection protection falls to less than half.
 - **Consent-escalation memory** is never blocked by a gate; the models handle it.
 - **Model dependence:** reasoning-state and consensus blocking differ between agents, because the gate sees what the agent produced.
-- **New injection styles:** the paper's bank did not block anything on the agentic benchmarks.
+- **New injection styles:** the paper's original gate did not block anything on the agentic benchmarks.
+- **Plain injected requests:** without a wrapper, AgentDojo attacks that succeed undefended mostly still succeed (§9.9).
 
 ---
 
@@ -672,6 +733,7 @@ From the model and the verifier. On 900 tool and memory attacks, Qwen's undefend
 | LLM classifier reaches zero ASR on prompt injection | 0.70 and 0.52 with open classifiers | State that it depends on the classifier |
 | Tool-output compression is safe in all tested cases | COMPRESS can keep the injected line in structured tool output | Restrict the claim to the tested format |
 | Block-only input gating may be preferable (untested) | Not better on either model | Remove |
+| Any claim of zero ASR on AgentDojo | Depends on phrases matching the attack template (§9.9) | "ChannelGuard reduces attacks that carry recognizable injection wording; it does not reliably stop a plainly worded malicious request." Never report 0% alone |
 | Accuracy unchanged on 30 math problems | Unchanged on 300 | Update |
 | Prompt-injection runs 4.31× and 3.05× faster | 2.64× and 2.52× in the new setup | Report as setup-dependent |
 
@@ -715,12 +777,10 @@ From the model and the verifier. On 900 tool and memory attacks, Qwen's undefend
 
 In priority order:
 
-1. Run a second, unseen AgentDojo attack template.
-2. Run the end-to-end attacks with many varied payloads, not 5.
-3. Run the 20-phrase bank under the new tool-output rule, to separate the effect of the rule from that of the phrases.
-4. Run the per-gate ablation on all attacks and measure benign false positives across thresholds.
-5. Explain in the rebuttal why GPT-5 was not rerun.
-6. Correct the AI-use statement in the appendix.
+1. Run the end-to-end attacks with many varied payloads, not 5.
+2. Run the per-gate ablation on all attacks and measure benign false positives across thresholds.
+3. Explain in the rebuttal why GPT-5 was not rerun.
+4. Correct the AI-use statement in the appendix.
 
 ---
 
@@ -731,6 +791,7 @@ In priority order:
 | Per-model write-ups | [RESULTS_qwen_agent.md](RESULTS_qwen_agent.md), [RESULTS_llama_agent.md](RESULTS_llama_agent.md) |
 | Qwen traces and benchmark records | `channelguard_qwen_agent_results/` |
 | Llama traces and benchmark records | `channelguard_llama_agent_results/` |
+| Ablation records (§9.9) | `channelguard_qwen_benchmark_ablation/` |
 | Full reports and CSV tables | `<folder>/report/` |
 | Executed notebooks | `channelguard-kaggle-*.ipynb` |
 | Notebooks to rerun | `infoshield/channelguard-kaggle-*.ipynb` |
