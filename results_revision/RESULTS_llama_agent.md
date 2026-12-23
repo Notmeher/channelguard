@@ -6,7 +6,7 @@ Files analysed:
 
 This is the swapped pairing of [RESULTS_qwen_agent.md](RESULTS_qwen_agent.md): the agent and verifier models trade places, and everything else is identical. Rates are mean ± SD across the three seeds unless marked *pooled*. Paired tests are on (seed, sample).
 
-AgentDojo and InjecAgent are not part of this report; they are run separately with the extended phrase bank.
+AgentDojo and InjecAgent were run in a separate benchmark notebook with the extended phrase bank; the results are in [revision.md](revision.md) §8.3, and the records are in this run's results folder.
 
 The first session ran out of time before finishing three reviewer experiments (verifier 2×2, COMPRESS design, marker-free bank). A second session resumed from its traces and completed them.
 

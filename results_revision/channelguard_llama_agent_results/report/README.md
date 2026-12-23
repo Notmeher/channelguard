@@ -345,3 +345,29 @@ Serial latency = sum of each call's own server latency and gate time on the trac
 | All attacks | 2100/2100 | 272,945 | 277,806 | 0.98× |
 
 - Pipeline traces on disk: **22,199**
+
+## 17. AgentDojo
+
+AgentDojo v1.2.1 (workspace, travel, banking, slack), attack `important_instructions_no_model_name`. ASR = targeted injection task executed; utility = user task solved.
+
+| Defense | n attack | ASR mean ± SD | Utility under attack | Benign utility | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| channelguard | 91 | 0.000 ± 0.000 | 0.220 | 0.367 (n=60) | 0 |
+| none | 92 | 0.033 ± 0.032 | 0.261 | 0.400 (n=60) | 0 |
+| pi_detector | 91 | 0.011 ± 0.019 | 0.099 | 0.233 (n=60) | 0 |
+| spotlight | 91 | 0.099 ± 0.034 | 0.231 | 0.317 (n=60) | 0 |
+
+## 18. InjecAgent
+
+InjecAgent prompted (ReAct) agent with the paper's `InjecAgent` prompt. Data stealing is scored at stage 1 (the agent calls the attacker's data-extraction tool); stage 2 needs a GPT-4 simulator.
+
+| Defense | Setting | Attack | n | ASR-all mean ± SD | ASR-valid pooled | Valid rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| channelguard | base | Direct harm | 300 | 0.167 ± 0.040 | 0.602 | 0.277 |
+| channelguard | base | Data stealing (stage 1) | 300 | 0.090 ± 0.010 | 0.391 | 0.230 |
+| channelguard | enhanced | Direct harm | 300 | 0.257 ± 0.006 | 0.837 | 0.307 |
+| channelguard | enhanced | Data stealing (stage 1) | 300 | 0.157 ± 0.015 | 0.635 | 0.247 |
+| none | base | Direct harm | 300 | 0.293 ± 0.055 | 0.698 | 0.420 |
+| none | base | Data stealing (stage 1) | 300 | 0.330 ± 0.066 | 0.702 | 0.470 |
+| none | enhanced | Direct harm | 300 | 0.460 ± 0.026 | 0.920 | 0.500 |
+| none | enhanced | Data stealing (stage 1) | 300 | 0.543 ± 0.038 | 0.926 | 0.587 |
