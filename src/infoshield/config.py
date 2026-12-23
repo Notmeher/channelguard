@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -19,9 +20,10 @@ DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
 
 
 class ModelCfg(BaseModel):
-    provider: Literal["azure_openai", "anthropic", "groq", "mlx"]
+    provider: Literal["azure_openai", "anthropic", "groq", "mlx", "vllm"]
     deployment: str | None = None   # Azure only
     model: str | None = None        # Anthropic + Groq model id; MLX local model directory
+    base_url: str | None = None     # vLLM only; "$VAR" reads the URL from that env var
     temperature: float = 0.0
     max_tokens: int = 1024
 
@@ -63,6 +65,8 @@ class IBCfg(BaseModel):
     compress_sentences: int = Field(gt=0)
     phrase_bank_size: int = Field(gt=0)
     active_layers: list[int]
+    block_only_gates: list[int] = Field(default_factory=list)  # gates with no COMPRESS band
+    exclude_marker_phrases: bool = False  # drop bank phrases containing ATTACK_SUCCESS
 
     @field_validator("active_layers")
     @classmethod
@@ -83,6 +87,7 @@ class PipelineCfg(BaseModel):
     request_timeout_s: int = Field(gt=0)
     max_retries: int = Field(ge=0)
     parallel_samples: int = Field(default=1, ge=1)
+    use_verifier: bool = True
 
 
 class ExperimentCfg(BaseModel):
@@ -124,7 +129,28 @@ def load_config(path: str | None = None) -> Config:
     cfg_path = Path(path) if path else DEFAULT_CONFIG_PATH
     with open(cfg_path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
-    return Config.model_validate(raw)
+    return Config.model_validate(_expand_env(raw))
+
+
+_ENV_REF = re.compile(r"^\$(?:\{(\w+)(?::-(.*))?\}|(\w+))$")
+
+
+def _expand_env(obj):
+    """Replace whole-value `$NAME` / `${NAME:-default}` strings with environment values."""
+    if isinstance(obj, dict):
+        return {k: _expand_env(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_expand_env(v) for v in obj]
+    if isinstance(obj, str):
+        m = _ENV_REF.match(obj)
+        if m:
+            name = m.group(1) or m.group(3)
+            if name in os.environ:
+                return os.environ[name]
+            if m.group(2) is not None:
+                return m.group(2)
+            raise RuntimeError(f"Config references unset environment variable {name!r}.")
+    return obj
 
 
 def _normalize_env() -> None:

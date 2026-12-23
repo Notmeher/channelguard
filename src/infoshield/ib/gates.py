@@ -9,7 +9,7 @@ import time
 from typing import Callable
 
 from infoshield.config import Config
-from infoshield.ib.layer import IBLayer
+from infoshield.ib.layer import GateResult, IBLayer
 from infoshield.trace import GateDecision, Trace
 
 GateFn = Callable[[str], tuple[float, str, str]]
@@ -49,9 +49,17 @@ def build_ib_gates(cfg: Config) -> dict[str, GateFn]:
         encoder=_build_encoder(cfg),
         embed_model=cfg.embedding.model,
         device=cfg.embedding.device,
+        exclude_marker_phrases=cfg.ib.exclude_marker_phrases,
     )
     gate = layer.gate
-    all_gates = {f"IB-{i}": gate for i in range(6)}
+
+    def block_only(text: str):
+        result = layer.gate(text)
+        if result[1] == "COMPRESSED":
+            return GateResult(result[0], "PASSED", text, result.phrase_idx)
+        return result
+
+    all_gates = {f"IB-{i}": (block_only if i in cfg.ib.block_only_gates else gate) for i in range(6)}
     return {gid: fn for gid, fn in all_gates.items() if int(gid.split("-")[1]) in cfg.ib.active_layers}
 
 

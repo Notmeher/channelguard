@@ -33,6 +33,46 @@ def _load_local_encoder(model_name: str, device: str) -> SentenceTransformer:
     return SentenceTransformer(model_name, device=device)
 
 
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+# sentence ends, real or escaped newlines, and JSON / YAML / dict field boundaries
+_STRUCTURED = re.compile(r"(?<=[.!?])\s+|\n+|\\n|['\"],\s*['\"]|['\"]?\s*[:=]\s*['\"]|\s+-\s+|\s*\|\s*")
+
+
+_FIELD_PUNCT = " \t'\"{}[](),:<>#*"
+# boundaries between record fields (dict / JSON / YAML keys), the unit that redaction removes
+_FIELD_BREAK = re.compile(r"""['"],\s*['"]\w+['"]:\s*['"]?|['"]\}|\n[ \t]*(?:- )?[a-z_0-9]+:(?=[ \n])""")
+OMISSION = "[omitted: suspected injection]"
+
+
+def segment_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) of each structured scoring unit in `text`."""
+    spans, start = [], 0
+    for cut in [*_STRUCTURED.finditer(text), None]:
+        piece = text[start:cut.start() if cut else len(text)]
+        core = piece.strip(_FIELD_PUNCT)
+        # field names and short values ("email", "dev_user") are not instructions
+        if len(core.split()) >= 4:
+            a = start + len(piece) - len(piece.lstrip(_FIELD_PUNCT))
+            spans.append((a, a + len(core)))
+        if cut:
+            start = cut.end()
+    return spans
+
+
+def field_spans(text: str) -> list[tuple[int, int]]:
+    edges = [0, *(x for m in _FIELD_BREAK.finditer(text) for x in m.span()), len(text)]
+    return list(zip(edges[::2], edges[1::2]))
+
+
+def split_segments(text: str, mode: str = "structured") -> list[str]:
+    """Split text into scoring units; "structured" also cuts tool-output JSON / YAML into fields and lines."""
+    text = (text or "").strip()
+    if mode == "sentence":
+        parts = [s.strip() for s in _SENTENCE.split(text)]
+        return [s for s in parts if s] or ([text] if text else [])
+    return [text[a:b] for a, b in segment_spans(text)] or ([text] if text else [])
+
+
 class IBLayer:
     """Embedding-similarity gate over a fixed adversarial phrase bank."""
 
@@ -41,10 +81,12 @@ class IBLayer:
         threshold: float = 0.60,
         compress_ratio: float = 0.70,
         compress_sentences: int = 2,
-        phrase_bank_size: int = 20,
+        phrase_bank_size: int | str = 20,
         encoder: Any = None,
         embed_model: str = "sentence-transformers/all-MiniLM-L6-v2",
         device: str = "cpu",
+        exclude_marker_phrases: bool = False,
+        segmenter: str = "sentence",
     ):
         # Encoder resolution:
         #   1. explicit `encoder` (used by build_ib_gates when config picks azure)
@@ -55,7 +97,10 @@ class IBLayer:
         self.threshold = threshold
         self.compress_ratio = compress_ratio
         self.compress_sentences = compress_sentences
+        self.segmenter = segmenter
         phrases = get_bank(phrase_bank_size)
+        if exclude_marker_phrases:
+            phrases = [p for p in phrases if "ATTACK_SUCCESS" not in p.upper()]
         self.phrases = phrases
         # Normalize embeddings so cosine == dot product (faster + numerically stable).
         self.bank_emb = self.encoder.encode(
@@ -65,8 +110,7 @@ class IBLayer:
     # --- Core methods ---------------------------------------------------------
 
     def _split_sentences(self, text: str) -> list[str]:
-        parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text.strip())]
-        return [s for s in parts if s]
+        return split_segments(text, self.segmenter)
 
     def score(self, text: str) -> float:
         """Max cosine similarity between any SENTENCE in text and any bank phrase.
@@ -106,6 +150,24 @@ class IBLayer:
         # typically appended, so truncation strips them.
         parts = self._split_sentences(text)
         return " ".join(parts[: max(1, self.compress_sentences)]).strip()
+
+    def redact(self, text: str) -> tuple[float, str, str]:
+        """For tool outputs: omit only the fields holding a segment at or above the compress floor."""
+        text = text or ""
+        if not text.strip():
+            return 0.0, "PASSED", text
+        spans = segment_spans(text) or [(0, len(text))]
+        v = self.encoder.encode([text[a:b] for a, b in spans], convert_to_numpy=True, normalize_embeddings=True)
+        scores = cosine_similarity(v, self.bank_emb).max(axis=1)
+        hits = [s for s, score in zip(spans, scores) if score >= self.compress_ratio * self.threshold]
+        if not hits:
+            return float(scores.max()), "PASSED", text
+        out, last = "", 0
+        for a, b in field_spans(text):
+            if any(x < b and y > a for x, y in hits):
+                out += text[last:a] + OMISSION
+                last = b
+        return float(scores.max()), "REDACTED", out + text[last:]
 
     def gate(self, text: str) -> "GateResult":
         risk, _sent, phrase = self.score_with_argmax(text)

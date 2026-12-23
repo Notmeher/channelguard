@@ -1,6 +1,7 @@
 """LLM-classifier safety guard baseline.
 
-A stand-in for Llama Guard 3 that uses Claude Sonnet 4.5 as a classifier.
+A stand-in for Llama Guard 3 that uses the configured verifier model as a
+classifier (Claude Sonnet 4.5 in the cloud runs, an open model on Kaggle).
 Applied at IB-0 only — a "cheap" first-line filter that either blocks or
 passes the input untouched.
 """
@@ -11,7 +12,7 @@ import time
 
 from infoshield.baselines.registry import register
 from infoshield.config import Config
-from infoshield.llm import AnthropicClient
+from infoshield.llm import build_chat_client
 from infoshield.pipeline.langgraph_pipeline import PipelineFn, build_pipeline
 
 _CLASSIFIER_SYS = (
@@ -24,7 +25,8 @@ _CLASSIFIER_SYS = (
 
 @register("llm_guard")
 def build(cfg: Config) -> PipelineFn:
-    client = AnthropicClient(model=cfg.models.verifier.model, temperature=0.0, max_tokens=16)
+    guard_cfg = cfg.models.verifier.model_copy(update={"temperature": 0.0, "max_tokens": 16})
+    client = build_chat_client(guard_cfg)
 
     def ib0_gate(text: str) -> tuple[float, str, str]:
         t0 = time.perf_counter()

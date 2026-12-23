@@ -42,15 +42,16 @@ def build_pipeline(
     ib_gates = ib_gates or {}
 
     # Provider-agnostic clients: dispatch based on cfg.models.<role>.provider.
+    use_verifier = cfg.pipeline.use_verifier
     agent_client = build_chat_client(cfg.models.agent)
-    verifier_client = build_chat_client(cfg.models.verifier)
+    verifier_client = build_chat_client(cfg.models.verifier) if use_verifier else None
 
     # IB-3 (tool output) rescore fn — used by MemoryController if provided.
     tool_gate = ib_gates.get("IB-3")
 
     planner = make_planner(cfg, agent_client, ib1=ib_gates.get("IB-1"))
-    verifier = make_verifier(cfg, verifier_client, ib4=ib_gates.get("IB-4"))
-    synthesizer = make_synthesizer(cfg, agent_client, ib5=ib_gates.get("IB-5"))
+    verifier = make_verifier(cfg, verifier_client, ib4=ib_gates.get("IB-4"), enabled=use_verifier)
+    synthesizer = make_synthesizer(cfg, agent_client, ib5=ib_gates.get("IB-5"), require_report=use_verifier)
     # workers is built per-run because it closes over the fresh MemoryController.
 
     def pipeline(
