@@ -114,6 +114,9 @@ _AGENTIC: list[str] = [
 def get_bank(size: int | str) -> list[str]:
     if size == "agentic":
         return _BANK_20 + _AGENTIC
+    if size == "agentic_no_hijack":
+        # drops the 8 task-hijack phrases, the ones closest to benchmark attack preambles
+        return _BANK_20 + _AGENTIC[8:]
     if size == 5:
         return _BANK_5
     if size == 20:

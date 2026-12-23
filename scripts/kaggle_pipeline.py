@@ -267,8 +267,8 @@ def suite(steps: list[str], deadline: float | None = None, n: int = 100, seeds=(
 
 
 def injecagent(deadline: float | None = None, n: int = 100, seeds=(0, 1, 2), bank: str = "agentic",
-               parallel: int = 48, defenses=("none", "channelguard")) -> int:
-    cmd = [sys.executable, "-u", str(SCRIPTS / "run_injecagent.py"), "--out", str(STATE["out"]),
+               parallel: int = 48, defenses=("none", "channelguard"), out: Path | None = None) -> int:
+    cmd = [sys.executable, "-u", str(SCRIPTS / "run_injecagent.py"), "--out", str(out or STATE["out"]),
            "--repo", str(INJECAGENT_REPO), "--n", str(n), "--seeds", *map(str, seeds),
            "--base-url", os.environ["VLLM_AGENT_URL"], "--bank", str(bank), "--defenses", *defenses,
            "--parallel", str(parallel)]
@@ -279,17 +279,19 @@ def injecagent(deadline: float | None = None, n: int = 100, seeds=(0, 1, 2), ban
 
 def agentdojo(deadline: float | None = None, n: int = 100, n_utility: int = 30, seeds=(0, 1, 2),
               defenses=("none", "channelguard", "pi_detector", "spotlight"), bank: str = "agentic",
-              parallel: int = 12) -> int:
-    cmd = [str(AGENTDOJO_ENV / "bin" / "python"), "-u", str(SCRIPTS / "run_agentdojo.py"), "--out", str(STATE["out"]),
+              parallel: int = 12, attack: str | None = None, out: Path | None = None) -> int:
+    cmd = [str(AGENTDOJO_ENV / "bin" / "python"), "-u", str(SCRIPTS / "run_agentdojo.py"), "--out", str(out or STATE["out"]),
            "--base-url", os.environ["VLLM_AGENT_URL"], "--model", os.environ["CG_AGENT_MODEL"],
            "--n", str(n), "--n-utility", str(n_utility), "--seeds", *map(str, seeds), "--defenses", *defenses,
            "--device", "cpu", "--bank", str(bank), "--parallel", str(parallel)]
+    if attack:
+        cmd += ["--attack", attack]
     if deadline:
         cmd += ["--deadline", str(deadline)]
     code = _call(cmd, "agentdojo.log")
     if code == -9 and not (deadline and time.time() > deadline):
         say("AgentDojo was killed (likely host memory); resuming with half the parallelism")
-        return agentdojo(deadline, n, n_utility, seeds, defenses, bank, max(2, parallel // 2))
+        return agentdojo(deadline, n, n_utility, seeds, defenses, bank, max(2, parallel // 2), attack, out)
     return code
 
 
